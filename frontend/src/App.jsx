@@ -1,11 +1,20 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import Sidebar from './components/Sidebar'
-import CampaignBuilder from './components/CampaignBuilder'
-import ContactList from './components/ContactList'
-import Analytics from './components/Analytics'
+
+const CampaignBuilder = lazy(() => import('./components/CampaignBuilder'))
+const ContactList = lazy(() => import('./components/ContactList'))
+const Analytics = lazy(() => import('./components/Analytics'))
+const Templates = lazy(() => import('./components/Templates'))
 
 function App() {
   const [active, setActive] = useState('campaigns')
+  const [incomingTemplate, setIncomingTemplate] = useState(null)
+
+  function handleUseTemplate(template) {
+    if (!template) return
+    setIncomingTemplate({ template, appliedAt: Date.now() })
+    setActive('campaigns')
+  }
 
   return (
     <div className="flex min-h-full bg-[radial-gradient(circle_at_top_right,_rgba(0,200,5,0.16),_transparent_45%),_linear-gradient(135deg,#f4fbff,#d9ecff)]">
@@ -17,7 +26,7 @@ function App() {
             <div className="mt-1 text-base font-semibold text-white">Marketing Command</div>
           </div>
           <div className="inline-flex rounded-full border border-[rgba(0,200,5,0.4)] bg-[rgba(0,0,0,0.6)]">
-            {['campaigns', 'contacts', 'analytics'].map((key) => (
+            {['campaigns', 'templates', 'contacts', 'analytics'].map((key) => (
               <button
                 key={key}
                 onClick={() => setActive(key)}
@@ -31,9 +40,23 @@ function App() {
           </div>
         </div>
         <div className="mx-auto max-w-6xl space-y-10">
-          {active === 'campaigns' ? <CampaignBuilder /> : null}
-          {active === 'contacts' ? <ContactList /> : null}
-          {active === 'analytics' ? <Analytics /> : null}
+          <Suspense
+            fallback={
+              <div className="rounded-3xl border border-[rgba(255,255,255,0.08)] bg-[rgba(5,14,22,0.68)] p-6 text-sm text-[rgba(233,240,245,0.7)]">
+                Loading module…
+              </div>
+            }
+          >
+            {active === 'campaigns' ? (
+              <CampaignBuilder
+                incomingTemplate={incomingTemplate}
+                onTemplateConsumed={() => setIncomingTemplate(null)}
+              />
+            ) : null}
+            {active === 'templates' ? <Templates onUseTemplate={handleUseTemplate} /> : null}
+            {active === 'contacts' ? <ContactList /> : null}
+            {active === 'analytics' ? <Analytics /> : null}
+          </Suspense>
         </div>
       </div>
     </div>

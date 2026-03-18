@@ -4,7 +4,7 @@ import AgentLog from './AgentLog'
 import CampaignList from './CampaignList'
 import RichEmailEditor from './RichEmailEditor'
 
-export default function CampaignBuilder() {
+export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed = () => {} }) {
   const [goal, setGoal] = useState('')
   const [plan, setPlan] = useState(null)
   const [campaign, setCampaign] = useState(null)
@@ -13,16 +13,45 @@ export default function CampaignBuilder() {
   const [loading, setLoading] = useState(false)
   const [editing, setEditing] = useState(false)
   const [editorDraft, setEditorDraft] = useState({ subject: '', body: '', sms: '' })
+  const [selectedTemplate, setSelectedTemplate] = useState(null)
+  const [segmentSummary, setSegmentSummary] = useState([])
 
   const canPreview = goal.trim().length > 10
+
+  function buildAgentGoal(rawGoal, template) {
+    const trimmed = (rawGoal ?? '').trim()
+    if (!template) return trimmed
+    const scaffold = [
+      trimmed || template.goal_text || '',
+      '',
+      'Use the following template blueprint as the starting point. Personalize it for LaunchPad Marketing, keep placeholders in [BRACKETS], and elevate tone for the specified industry.',
+      `Industry: ${template.industry}`,
+      `Template name: ${template.name}`,
+      `Category: ${template.category}`,
+      `Goal text: ${template.goal_text}`,
+      `Recommended segment: ${template.recommended_segment}`,
+      `Best send time: ${template.best_send_time}`,
+      `Difficulty: ${template.difficulty}`,
+      `Expected open rate: ${template.expected_open_rate}`,
+      `Suggested subject: ${template.email_subject}`,
+      'Suggested email body HTML:',
+      template.email_body,
+      '',
+      'Suggested SMS:',
+      template.sms_body,
+    ]
+    return scaffold.join('\n')
+  }
 
   async function generatePreview() {
     setLoading(true)
     try {
       setError(null)
-      const data = await apiPost('/api/agent/plan-campaign', { goal })
+      const preparedGoal = buildAgentGoal(goal, selectedTemplate)
+      const data = await apiPost('/api/agent/plan-campaign', { goal: preparedGoal })
       setPlan(data)
       setAudienceCount(data.audience_count)
+      setSegmentSummary(data.segment_breakdown || [])
       setEditing(false)
       setCampaign(null)
       setEditorDraft({
@@ -36,6 +65,25 @@ export default function CampaignBuilder() {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    if (!incomingTemplate?.template) return
+    const template = incomingTemplate.template
+    setSelectedTemplate(template)
+    setGoal(template.goal_text || '')
+    setPlan(null)
+    setCampaign(null)
+    setEditing(false)
+    setError(null)
+    setAudienceCount(0)
+    setSegmentSummary([])
+    setEditorDraft({
+      subject: template.email_subject || '',
+      body: template.email_body || '',
+      sms: template.sms_body || '',
+    })
+    onTemplateConsumed()
+  }, [incomingTemplate, onTemplateConsumed])
 
   async function approveSchedule() {
     if (!plan) return
@@ -65,6 +113,7 @@ export default function CampaignBuilder() {
       setCampaign(created)
       setEditing(false)
       setPlan(null)
+      setSegmentSummary([])
     } catch (e) {
       setError(String(e))
     } finally {
@@ -98,6 +147,7 @@ export default function CampaignBuilder() {
         })
         setCampaign(created)
         setPlan(null)
+        setSegmentSummary([])
       }
       setEditing(false)
     } catch (e) {
@@ -185,8 +235,23 @@ export default function CampaignBuilder() {
         goal,
         status: 'Draft',
       }
+    if (selectedTemplate)
+      return {
+        name: `${selectedTemplate.name} • Template Blueprint`,
+        segment: selectedTemplate.recommended_segment || 'Template',
+        email_subject: selectedTemplate.email_subject,
+        email_body: selectedTemplate.email_body,
+        sms_body: selectedTemplate.sms_body,
+        goal: selectedTemplate.goal_text,
+        status: 'Template Blueprint',
+        template_meta: {
+          best_send_time: selectedTemplate.best_send_time,
+          expected_open_rate: selectedTemplate.expected_open_rate,
+          difficulty: selectedTemplate.difficulty,
+        },
+      }
     return null
-  }, [campaign, plan, goal])
+  }, [campaign, plan, goal, selectedTemplate])
 
   function startEditing() {
     if (!preview) return
@@ -222,6 +287,12 @@ export default function CampaignBuilder() {
         : { subject: '', body: '', sms: '' }
     setEditorDraft(src)
   }, [campaign, plan])
+
+  useEffect(() => {
+    if (plan) {
+      setSegmentSummary(plan.segment_breakdown || [])
+    }
+  }, [plan])
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
@@ -287,6 +358,11 @@ export default function CampaignBuilder() {
               </button>
             ) : null}
           </div>
+          {selectedTemplate && !plan && !campaign ? (
+            <div className="mt-3 rounded-2xl border border-[rgba(0,200,5,0.25)] bg-[rgba(0,200,5,0.12)] px-4 py-3 text-xs text-[rgba(233,240,245,0.8)]">
+              Template <span className="font-semibold text-white">{selectedTemplate.name}</span> loaded from the library. Update the goal if needed, then choose <strong>Generate Preview</strong> to personalize it with the agent.
+            </div>
+          ) : null}
           <div className="mt-2">
             <button
               type="button"
@@ -327,6 +403,62 @@ export default function CampaignBuilder() {
                 Segment · {preview.segment}
               </div>
             </div>
+            {preview?.template_meta ? (
+              <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-[rgba(233,240,245,0.6)]">
+                <span>Best send time: <span className="font-semibold text-white">{preview.template_meta.best_send_time}</span></span>
+                <span>Expected open rate: <span className="font-semibold text-white">{preview.template_meta.expected_open_rate}</span></span>
+                <span>Difficulty: <span className="font-semibold text-white">{preview.template_meta.difficulty}</span></span>
+                <span className="text-[rgba(233,240,245,0.5)]">Click Generate Preview to personalize this template.</span>
+              </div>
+            ) : null}
+
+            {segmentSummary.length > 0 ? (
+              <div className="mt-5 rounded-2xl border border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.55)] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-[0.22em] text-[rgba(233,240,245,0.58)]">
+                    Segment Insights
+                  </div>
+                  <div className="text-[11px] text-[rgba(233,240,245,0.55)]">Behavior-based cohorts</div>
+                </div>
+                <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {segmentSummary.map((seg) => {
+                    const isSelected = preview?.segment === seg.name
+                    const contactCount = Number(seg.contact_count ?? 0)
+                    const engagementPercent = Math.round(Number(seg.avg_engagement ?? 0) * 100)
+                    return (
+                      <div
+                        key={seg.name}
+                        className={`rounded-xl border px-4 py-3 text-sm transition ${
+                          isSelected
+                            ? 'border-[rgba(0,200,5,0.5)] bg-[rgba(0,200,5,0.12)] shadow-[0_14px_34px_rgba(0,200,5,0.18)]'
+                            : 'border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.6)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[11px] uppercase tracking-[0.18em] text-[rgba(233,240,245,0.6)]">
+                          <span>{seg.name}</span>
+                          {isSelected ? (
+                            <span className="font-semibold text-[var(--lp-accent)]">Selected</span>
+                          ) : null}
+                        </div>
+                        <div className="mt-2 text-base font-semibold text-white">
+                          {contactCount.toLocaleString()} contacts
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-[rgba(233,240,245,0.68)]">
+                          <span>
+                            Avg engagement:{' '}
+                            <span className="font-semibold text-white">{engagementPercent}%</span>
+                          </span>
+                          <span>
+                            Send window:{' '}
+                            <span className="font-semibold text-white">{seg.recommended_send_time}</span>
+                          </span>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
 
             <div className="mt-4 space-y-3">
               <div>
@@ -396,7 +528,15 @@ export default function CampaignBuilder() {
           </div>
         ) : null}
 
-        <CampaignList onSelect={(c) => { setCampaign(c); setPlan(null); setGoal(c.goal); setEditing(false) }} />
+        <CampaignList
+          onSelect={(c) => {
+            setCampaign(c)
+            setPlan(null)
+            setGoal(c.goal)
+            setEditing(false)
+            setSelectedTemplate(null)
+          }}
+        />
       </div>
 
       <div className="space-y-6">

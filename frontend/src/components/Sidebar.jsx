@@ -1,6 +1,7 @@
 export default function Sidebar({ active, onNavigate }) {
   const items = [
     { key: 'campaigns', label: 'Campaigns' },
+    { key: 'templates', label: 'Templates' },
     { key: 'contacts', label: 'Contacts' },
     { key: 'analytics', label: 'Analytics' },
   ]

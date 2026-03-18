@@ -1,161 +1,219 @@
 ## LaunchPad Marketing — Agentic Email & SMS MVP (2026)
 
-Modern, agentic-first marketing campaign MVP.
+An enterprise-grade marketing operations sandbox: agent-assisted campaign generation, behavior-based segmentation, rich campaign templates, and realistic analytics — all seeded so the product demos like a live production instance.
 
-### Stack
-- Backend: Python + FastAPI (port **8000**)
-- LLM: Ollama at `http://localhost:11434` (default model **llama3**, fallback **mistral**)
-- DB: SQLite (zero-setup) at `backend/app.db`
-- Frontend: React + Tailwind CSS (Vite) (port **3000**)
+### Tech stack
+- **Backend:** Python + FastAPI (port `8000`)
+- **LLM:** Ollama at `http://localhost:11434` (default model `llama3`, fallback `mistral`)
+- **Database:** SQLite (`backend/app.db`)
+- **Frontend:** React + Tailwind (Vite dev server on port `3000`)
+- **Email sink:** Mailpit (SMTP `:1025`, UI `:8025`)
 
 ---
 
-## Run
+## Quick start
 
 ```bash
 cd /Users/vamadha/launchpad-marketing-mvp
 bash setup.sh
 ```
 
-Open:
-- Frontend: http://localhost:3000
-- Backend health: http://localhost:8000/api/health
-- Mailpit UI: http://localhost:8025 (after Mailpit is started, see below)
+`setup.sh` will:
+1. Create a virtualenv and install backend requirements.
+2. Rebuild the SQLite database and seed it with production-grade demo data.
+3. Launch Mailpit automatically if a `mailpit` binary is on the PATH (logs → `mailpit.log`).
+4. Install frontend dependencies.
+5. Start FastAPI (`localhost:8000`) and Vite (`localhost:3000`).
+
+Manual URLs to bookmark:
+- Frontend UI — http://localhost:3000
+- Backend health — http://localhost:8000/api/health
+- Mailpit inbox — http://localhost:8025 (auto-started by `setup.sh` when available)
 
 ---
 
-## Default values (and why)
+## Production-grade seed dataset
 
-- Company name: **LaunchPad Marketing** (per spec)
-- Default sender: **noreply@launchpadmarketing.ai** (per spec; not used for real sending in MVP)
-- Timezone: **UTC** (simplifies scheduling and storage)
-- CORS: **allow all origins** (MVP friction-free dev)
-- Auth: **none** (MVP)
-- Ollama timeout: **60 seconds** (prevents UI hangs)
-- If Ollama is unreachable: return a **hardcoded mock campaign plan** so the UI always works.
+`backend/database.py` tears down and rebuilds demo data every time `init_db()` runs. The seeder wipes existing tables, ensuring deterministic demos. If future code paths ever start with an unexpectedly small dataset, `init_db()` is safe to call again.
 
-Node/Vite note:
-- `setup.sh` forces Node from `~/.nvm/versions/node/v22.12.0/bin` to avoid older system Node issues.
+What ships out of the box:
+
+| Asset | Volume | Notes |
+| --- | --- | --- |
+| Contacts | **160** | 7 industries, full behavior history, US-format phone numbers |
+| Campaigns | **14** | 2 per industry (1 Sent, 1 Draft) with unique names |
+| Analytics | **7** | Each Sent campaign has 24-hour open histograms + mock KPIs |
+| Engagement events | per recipient | Sending (mock) campaigns appends events + recalculates scores |
+
+### Contact coverage
+- Hotels & Hospitality — 25 contacts (`tags: hotel_guest`)
+- Banking & Financial Services — 25 contacts (`bank_customer`)
+- Retail — 25 contacts (`retail_customer`)
+- Utilities — 20 contacts (`utility_customer`)
+- Manufacturing & Construction — 20 contacts (`manufacturing_client`)
+- Restaurants & F&B — 25 contacts (`restaurant_guest`)
+- Tutoring & Education — 20 contacts (`education_student`)
+
+Recent timestamps span the last 18 months so graphs, filters, and segment logic feel authentic.
 
 ---
 
-## Agentic campaign flow (ASCII)
+## Behavior-based segmentation engine
 
+Contacts now carry real engagement metadata:
+
+| Column | Purpose |
+| --- | --- |
+| `last_opened_at`, `last_clicked_at` | ISO timestamps sourced from engagement events |
+| `total_campaigns_received` | Count of simulated sends used for scoring |
+| `engagement_score` | Auto-computed on every event (1.0 opened last 3, 0.5 opened 1 of last 5, 0.0 inactive 90+ days) |
+| `industry`, `company` | Powers industry filters + B2B personalization |
+
+Dynamic segment tags are appended automatically (`champions`, `engaged`, `at_risk`, `lost`, `new`). The helper in `backend/segmentation.py` keeps tags up to date and also returns a **segment breakdown** (`name`, `contact_count`, `avg_engagement`, `recommended_send_time`). The Campaign Builder renders this breakdown in a “Segment Insights” card and the agent prompt references it to justify segment selection and the suggested send window.
+
+---
+
+## Template library (frontend only)
+
+LaunchPad includes **26** Salesforce-level campaign blueprints across seven industries. Templates live entirely in the frontend so designers can iterate without touching the backend.
+
+- Source file: `frontend/src/data/templates.js`
+- Export: default array `templates` (no backend migrations required)
+- Inline CSS only, `[PLACEHOLDER]` tokens mark personalization slots.
+
+### Template schema
+
+```js
+{
+  id: 'unique-id',
+  industry: 'Hotels' | 'Banking' | 'Retail' | 'Utilities' | 'Manufacturing' | 'Restaurants' | 'Tutoring' | string,
+  category: 'Lifecycle' /* any human-readable classification */,
+  name: 'Pre-Arrival Excitement',
+  description: 'One-line teaser shown in the gallery card.',
+  tags: ['Win-back', 'Loyalty'],
+  goal_text: 'Pre-populates the campaign goal textarea.',
+  email_subject: 'Your stay at [Hotel Name] is almost here ✨',
+  email_body: `<!DOCTYPE html>...` /* full HTML email with inline CSS */,
+  sms_body: 'SMS variant (<=160 chars recommended, includes opt-out).',
+  best_send_time: 'Thursday 4PM',
+  recommended_segment: 'hotel_guest_upcoming',
+  expected_open_rate: '58%',
+  difficulty: 'Beginner' | 'Intermediate' | 'Advanced',
+  channel: 'Email' | 'SMS' | 'Both'
+}
 ```
-User goal (plain English)
-        |
-        v
-POST /api/agent/plan-campaign
-        |
-        |-- calls Ollama (/api/chat, format=json)
-        |-- chooses segment
-        |-- writes subject + email body + SMS
-        |-- suggests send time
-        v
-Structured plan JSON + activity log lines
-        |
-        v
-User approves -> POST /api/campaigns (creates Draft)
-        |
-        v
-User "Send Now" -> POST /api/campaigns/{id}/send
-        |
-        |-- status -> Sent
-        |-- generate realistic mock analytics
-        v
-Analytics page shows stats (Recharts)
-```
+
+### Add a new template
+1. Drop a new object into `frontend/src/data/templates.js` following the schema above.
+2. Provide meaningful `tags` so the gallery search bar surfaces it.
+3. Keep placeholders in `[BRACKETS]` — the agent preserves them.
+4. Run `npm run build` (optional) to verify the bundle.
+5. Reload the Templates tab; the gallery automatically re-renders.
+
+### How templates power the agent
+- **Use Template →** activates the Campaign Builder, pre-filling goal, subject, email HTML, and SMS.
+- **Generate Preview** sends the user’s goal *plus* the full template blueprint to the agent, alongside the latest segment breakdown so the model picks the best audience and explains its choice.
+- The accepted plan inherits the template structure, then `Approve & Schedule` or `Send Now (Mock)` operate as normal.
 
 ---
 
-## MVP features implemented
+## Campaign workspace flow
 
-### Contact Management
-- SQLite `contacts` table: `id, name, email, phone, tags, created_at`
-- Seeded with **20** realistic fake contacts across:
-  - `ecommerce`
-  - `saas`
-  - `local_business`
-- CRUD API: `/api/contacts`
+1. **Generate Preview** — calls the agent, streams activity into the log, shows the preview with segment insights.
+2. **Approve & Schedule** — persists a campaign with status `Scheduled`; schedules default to the agent’s recommended window (or +2h fallback).
+3. **Send Now (Mock)** — flips status to `Sent`, generates analytics, writes engagement events, and (if Mailpit is running) pushes the email to the local inbox.
 
-### Campaign Builder (Agentic Core)
-- Agent planning endpoint: `/api/agent/plan-campaign`
-- Campaigns endpoint: `/api/campaigns`
-  - create draft from goal
-  - regenerate
-  - send now (mock)
-  - schedule (stored, no background worker in MVP)
-
-### Dashboard UI
-- Sidebar navigation: Campaigns | Contacts | Analytics
-- New Campaign flow:
-  1. goal → Generate Preview
-  2. approve → create Draft
-  3. edit/save, regenerate
-  4. Send Now (mock)
-
-### Analytics
-- Generated on send; stored in `campaign_analytics`
-- Displayed with Recharts
-
-### Agent Activity Log
-- Stored in `agent_activity_log`
-- UI polls `/api/agent/activity`
+Supporting actions:
+- **Save as Draft** (link underneath buttons) — stores the current content as `Draft`.
+- **Edit** toggles the rich editor; changes update the plan/campaign in place.
+- **Regenerate Plan** asks the agent for a fresh concept while retaining campaign metadata.
+- Campaign names are auto-generated (segment + key phrase + timestamp) so the campaign list has unique, human-readable rows.
 
 ---
 
-## API quick reference
+## Contacts command center
 
-- GET ` /api/contacts`
-- POST ` /api/contacts`
-- PUT ` /api/contacts/{id}`
-- DELETE ` /api/contacts/{id}`
+The Contacts tab now mirrors an enterprise CRM experience:
 
-- GET ` /api/campaigns`
-- POST ` /api/campaigns`  (create from goal)
-- POST ` /api/campaigns/{id}/regenerate`
-- POST ` /api/campaigns/{id}/send`
-- POST ` /api/campaigns/{id}/schedule`
-- GET ` /api/campaigns/analytics/all`
-
-- POST ` /api/agent/plan-campaign`
-- GET  ` /api/agent/activity`
+- Industry badges reuse the Robinhood-inspired palette (black sidebar, neon accent).
+- Segment badges surface the dynamic tags (`Champions`, `Engaged`, `At Risk`, `Lost`, `New`).
+- Engagement score renders as a colored progress bar (green ≥0.7, amber 0.3–0.69, red <0.3) with total campaign counts.
+- Filter bar: industry, segment, and engagement level.
+- Right-hand summary: total contact count plus industry distribution with mini progress bars.
+- “Add Contact” form captures name, email, optional company/phone, industry, and comma-separated tags. API auto-applies segmentation rules on insert.
 
 ---
 
-## Known limitations (MVP)
+## Analytics & Mailpit
 
-- Emails are routed only to the local Mailpit SMTP sink (no production ESP).
-- No background worker/cron for scheduled sends.
-- Tags are stored as a comma-separated string (simple MVP tradeoff).
-- No auth/tenant isolation.
+- **Sent** campaigns in the seed data include realistic KPIs, a top-clicked link label, and synthesized `opens_by_hour` arrays (peaks 8–10 AM & 1–3 PM).
+- `/api/campaigns/{id}/send` now logs each (mock) send to `contact_engagement_events`, immediately recomputing engagement scores and segment tags.
+- Mailpit is auto-started by `setup.sh` when available (`MAILPIT_BIN` override supported). Logs land in `mailpit.log`. To tail it:
 
-### Rich text editor limitations
-- Email body is stored as **HTML** and rendered in the UI using `dangerouslySetInnerHTML` (MVP). In production, sanitize HTML.
-- Image upload is implemented as **base64** embedding (via FileReader). Works for demos but can bloat the DB; production should upload to object storage and reference URLs.
+  ```bash
+  tail -f /Users/vamadha/launchpad-marketing-mvp/mailpit.log
+  ```
 
-## Next steps
+  Manual start alternative:
 
-- Add auth + multi-tenant workspaces.
-- Replace tag string with normalized join table.
-- Add a scheduler worker (RQ/Celery) to execute scheduled campaigns.
-- Add A/B testing and iterative optimization loops.
-- Add real ESP/SMS providers (SendGrid/Postmark + Twilio).
+  ```bash
+  mailpit -s 127.0.0.1:1025 -l 127.0.0.1:8025
+  ```
 
-## Local email testing with Mailpit
+---
 
-The `Send Now (Mock)` action now pushes real emails through an SMTP server so you can preview them end-to-end without hitting a production ESP. The project defaults to [Mailpit](https://github.com/axllent/mailpit), which runs a lightweight local SMTP server plus a web UI.
+## API reference
 
-### Start Mailpit
+**Agent**
+- `POST /api/agent/plan-campaign` → structured plan (`segment`, subject, HTML, SMS, recommended send time, reasoning, audience count, segment breakdown)
+- `GET  /api/agent/activity?limit=50` → latest activity log lines
 
-```bash
-# Option 1: Homebrew (macOS)
-brew install mailpit
-mailpit --listen 0.0.0.0:1025 --ui 0.0.0.0:8025
+**Campaigns**
+- `GET    /api/campaigns`
+- `POST   /api/campaigns` *(body: `{ goal, action, plan_preview, name?, industry? }`)*
+- `GET    /api/campaigns/{id}`
+- `PUT    /api/campaigns/{id}`
+- `POST   /api/campaigns/{id}/regenerate`
+- `POST   /api/campaigns/{id}/send`
+- `POST   /api/campaigns/{id}/schedule?scheduled_at=ISO8601`
+- `GET    /api/campaigns/{id}/analytics`
+- `GET    /api/campaigns/analytics/all`
 
-# Option 2: Docker
-docker run --rm -p 1025:1025 -p 8025:8025 axllent/mailpit
-```
+**Contacts**
+- `GET    /api/contacts`
+- `POST   /api/contacts`
+- `GET    /api/contacts/{id}`
+- `PUT    /api/contacts/{id}`
+- `DELETE /api/contacts/{id}`
+
+---
+
+## Defaults & configuration
+
+- **Company name:** `LaunchPad Marketing`
+- **Default sender:** `noreply@launchpadmarketing.ai` (mock only)
+- **Timezone:** UTC (consistent scheduling)
+- **CORS/Auth:** open (MVP simplicity)
+- **Ollama timeout:** `OLLAMA_TIMEOUT_SECONDS` (default **180**)
+- **Fallback plan:** if Ollama is unreachable, the agent returns a deterministic mock plan so the UI never stalls.
+
+Node/Vite: `setup.sh` prepends `~/.nvm/versions/node/v22.12.0/bin` to the PATH so the project always builds with a modern Node runtime.
+
+---
+
+## Known limitations
+- No background worker to execute scheduled sends (status = `Scheduled` only stores intent).
+- Authentication/multi-tenant isolation is not implemented.
+- Contact tags remain a comma-separated string (acceptable for demos, slated for normalization later).
+- Rich email HTML is rendered via `dangerouslySetInnerHTML`; sanitize before shipping to production.
+
+---
+
+## Roadmap ideas
+- Harden scheduling with a worker (RQ/Celery/APScheduler).
+- Promote tags into normalized tables + build segment builders.
+- Integrate production ESP/SMS providers (SendGrid/Postmark, Twilio).
+- Layer A/B testing and automated optimization loops.
 
 With Mailpit running, any “Send Now (Mock)” operation will SMTP the HTML email to matching contacts (based on the chosen segment) and the messages will appear instantly in the Mailpit UI at [http://localhost:8025](http://localhost:8025).
 

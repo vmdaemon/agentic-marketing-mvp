@@ -28,7 +28,18 @@ class AgentPlan:
     reasoning: str
 
 
-def _ollama_chat(model: str, goal: str, segments: list[str]) -> dict:
+def _format_segment_summary(segments: list[dict]) -> str:
+    lines = []
+    for seg in segments:
+        lines.append(
+            f"- {seg['name']}: {seg['contact_count']} contacts · avg engagement {seg['avg_engagement']:.2f} · typical send {seg['recommended_send_time']}"
+        )
+    return "\n".join(lines)
+
+
+def _ollama_chat(model: str, goal: str, segments: list[dict]) -> dict:
+    segment_names = [seg["name"] for seg in segments]
+    segment_summary = _format_segment_summary(segments)
     payload = {
         "model": model,
         "stream": False,
@@ -40,7 +51,8 @@ def _ollama_chat(model: str, goal: str, segments: list[str]) -> dict:
                 "content": (
                     f"Company: LaunchPad Marketing\n"
                     f"Timezone: UTC\n"
-                    f"Available audience segments: {segments}\n\n"
+                    f"Available audience segments: {segment_names}\n"
+                    f"Segment intelligence:\n{segment_summary}\n\n"
                     f"Campaign goal: {goal}\n"
                 ),
             },
@@ -55,10 +67,14 @@ def _ollama_chat(model: str, goal: str, segments: list[str]) -> dict:
         return json.loads(content)
 
 
-def plan_campaign(goal: str, segments: list[str]) -> tuple[AgentPlan, list[str], str]:
+def plan_campaign(goal: str, segments: list[dict]) -> tuple[AgentPlan, list[str], str]:
     activity: list[str] = []
     activity.append(f"Received goal → '{goal[:80] + ('…' if len(goal) > 80 else '')}'")
-    activity.append(f"Loaded segments → {', '.join(segments)}")
+    segment_names = [seg["name"] for seg in segments]
+    segment_summary_text = _format_segment_summary(segments) if segments else ""
+    activity.append(f"Loaded segments → {', '.join(segment_names)}")
+    if segment_summary_text:
+        activity.append(f"Segment intelligence → {segment_summary_text}")
 
     chosen_model = DEFAULT_MODEL
     try:
@@ -73,8 +89,9 @@ def plan_campaign(goal: str, segments: list[str]) -> tuple[AgentPlan, list[str],
             plan_json = _ollama_chat(FALLBACK_MODEL, goal=goal, segments=segments)
         except Exception:
             activity.append("Ollama unreachable → returning mock campaign plan")
+            fallback_segment = segment_names[0] if segment_names else "general"
             plan_json = {
-                "segment": "saas" if "saas" in segments else segments[0],
+                "segment": fallback_segment,
                 "subject_line": "We saved you a spot — 20% off this week",
                 "email_body": (
                     "<div>"
@@ -95,7 +112,7 @@ def plan_campaign(goal: str, segments: list[str]) -> tuple[AgentPlan, list[str],
             }
 
     plan = AgentPlan(
-        segment=str(plan_json.get("segment", segments[0])),
+        segment=str(plan_json.get("segment", segment_names[0] if segment_names else "general")),
         subject_line=str(plan_json.get("subject_line", ""))[:60],
         email_body=str(plan_json.get("email_body", "")),
         sms_body=str(plan_json.get("sms_body", ""))[:200],
@@ -104,6 +121,8 @@ def plan_campaign(goal: str, segments: list[str]) -> tuple[AgentPlan, list[str],
     )
 
     activity.append(f"Selected segment → {plan.segment}")
+    if plan.reasoning:
+        activity.append(f"Agent explanation → {plan.reasoning}")
     activity.append("Generated subject/body/SMS → ready for approval")
     activity.append(f"Recommended send time → {plan.recommended_send_time}")
 

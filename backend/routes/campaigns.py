@@ -8,13 +8,25 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException
 
 from agent.campaign_agent import AgentPlan, plan_campaign
-from database import get_conn, utcnow
+from database import get_conn, utcnow, _generate_opens_by_hour
 from mailer import send_campaign_email
 from models import AnalyticsOut, CampaignCreateFromGoal, CampaignOut, CampaignUpdate
 from settings import settings
+from segmentation import get_segment_breakdown, update_contact_engagement
 
 
 router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
+
+
+SEGMENT_INDUSTRY_MAP = {
+    "hotel_guest": "hotels",
+    "bank_customer": "banking",
+    "retail_customer": "retail",
+    "utility_customer": "utilities",
+    "manufacturing_client": "manufacturing",
+    "restaurant_guest": "restaurant",
+    "education_student": "education",
+}
 
 
 def _row_to_campaign(row) -> CampaignOut:
@@ -23,6 +35,7 @@ def _row_to_campaign(row) -> CampaignOut:
         name=row["name"],
         goal=row["goal"],
         segment=row["segment"],
+        industry=row["industry"],
         email_subject=row["email_subject"],
         email_body=row["email_body"],
         sms_body=row["sms_body"],
@@ -129,8 +142,8 @@ def list_campaigns() -> list[CampaignOut]:
 
 @router.post("", response_model=CampaignOut)
 def create_campaign_from_goal(payload: CampaignCreateFromGoal) -> CampaignOut:
-    segments = ["ecommerce", "saas", "local_business"]
-
+    with get_conn() as conn:
+        breakdown = get_segment_breakdown(conn)
     if payload.plan_preview:
         plan_preview = payload.plan_preview
         plan = AgentPlan(
@@ -144,10 +157,13 @@ def create_campaign_from_goal(payload: CampaignCreateFromGoal) -> CampaignOut:
         activity = list(plan_preview.activity or [])
         activity.append("Using existing preview → no additional agent call required")
         model_used = "preview"
+        segment_breakdown = [dict(item) for item in plan_preview.segment_breakdown or []]
     else:
-        plan, activity, model_used = plan_campaign(goal=payload.goal, segments=segments)
+        segment_breakdown = breakdown if breakdown else []
+        plan, activity, model_used = plan_campaign(goal=payload.goal, segments=segment_breakdown)
 
     name = payload.name or _generate_campaign_name(payload.goal, plan)
+    industry_value = payload.industry or SEGMENT_INDUSTRY_MAP.get(plan.segment, "general")
 
     if payload.action == "schedule":
         status = "Scheduled"
@@ -164,13 +180,14 @@ def create_campaign_from_goal(payload: CampaignCreateFromGoal) -> CampaignOut:
         cur = conn.execute(
             """
             INSERT INTO campaigns
-              (name, goal, segment, email_subject, email_body, sms_body, scheduled_at, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+              (name, goal, segment, industry, email_subject, email_body, sms_body, scheduled_at, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 name,
                 payload.goal,
                 plan.segment,
+                industry_value,
                 plan.subject_line,
                 plan.email_body,
                 plan.sms_body,
@@ -229,13 +246,14 @@ def update_campaign(campaign_id: int, payload: CampaignUpdate) -> CampaignOut:
         conn.execute(
             """
             UPDATE campaigns
-            SET name=?, goal=?, segment=?, email_subject=?, email_body=?, sms_body=?, scheduled_at=?, status=?
+            SET name=?, goal=?, segment=?, industry=?, email_subject=?, email_body=?, sms_body=?, scheduled_at=?, status=?
             WHERE id=?
             """,
             (
                 pick("name", payload.name),
                 pick("goal", payload.goal),
                 pick("segment", payload.segment),
+                pick("industry", payload.industry),
                 pick("email_subject", payload.email_subject),
                 pick("email_body", payload.email_body),
                 pick("sms_body", payload.sms_body),
@@ -260,8 +278,9 @@ def regenerate_campaign(campaign_id: int) -> CampaignOut:
         if not row:
             raise HTTPException(status_code=404, detail="Campaign not found")
 
-    segments = ["ecommerce", "saas", "local_business"]
-    plan, activity, model_used = plan_campaign(goal=row["goal"], segments=segments)
+    with get_conn() as conn:
+        breakdown = get_segment_breakdown(conn)
+    plan, activity, model_used = plan_campaign(goal=row["goal"], segments=breakdown if breakdown else [])
 
     with get_conn() as conn:
         _log(conn, f"Regenerating via agent ({model_used})", campaign_id=campaign_id)
@@ -270,11 +289,12 @@ def regenerate_campaign(campaign_id: int) -> CampaignOut:
         conn.execute(
             """
             UPDATE campaigns
-            SET segment=?, email_subject=?, email_body=?, sms_body=?, status=?
+            SET segment=?, industry=?, email_subject=?, email_body=?, sms_body=?, status=?
             WHERE id=?
             """,
             (
                 plan.segment,
+                SEGMENT_INDUSTRY_MAP.get(plan.segment, row["industry"]),
                 plan.subject_line,
                 plan.email_body,
                 plan.sms_body,
@@ -306,7 +326,7 @@ def send_campaign_now(campaign_id: int) -> AnalyticsOut:
             raise HTTPException(status_code=404, detail="Campaign not found")
 
         recipients_rows = conn.execute(
-            "SELECT name, email FROM contacts WHERE tags LIKE ?",
+            "SELECT id, name, email FROM contacts WHERE tags LIKE ?",
             (f"%{row['segment']}%",),
         ).fetchall()
         recipients = [{"name": r["name"], "email": r["email"]} for r in recipients_rows]
@@ -341,18 +361,50 @@ def send_campaign_now(campaign_id: int) -> AnalyticsOut:
         _log(conn, "Campaign sent (mock)", campaign_id=campaign_id)
 
         open_rate, click_rate, unsub_rate, sms_delivery = _generate_mock_analytics()
+        sent_total = sent_count if sent_count else len(recipients_rows)
+        estimated_opens = max(0, int(round(sent_total * open_rate)))
+        opens_by_hour = _generate_opens_by_hour(estimated_opens)
         cur = conn.execute(
             """
             INSERT INTO campaign_analytics
-              (campaign_id, open_rate, click_rate, unsubscribe_rate, sms_delivery_rate, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+              (campaign_id, open_rate, click_rate, unsubscribe_rate, sms_delivery_rate,
+               sent_count, opens_by_hour, top_clicked_link, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (campaign_id, open_rate, click_rate, unsub_rate, sms_delivery, utcnow()),
+            (
+                campaign_id,
+                open_rate,
+                click_rate,
+                unsub_rate,
+                sms_delivery,
+                sent_total,
+                json.dumps(opens_by_hour),
+                "CTA Button",
+                utcnow(),
+            ),
         )
         analytics_id = int(cur.lastrowid)
         r = conn.execute(
             "SELECT * FROM campaign_analytics WHERE id = ?", (analytics_id,)
         ).fetchone()
+
+        # Update per-contact engagement stats based on simulated engagement.
+        for recipient_row in recipients_rows:
+            contact_id = recipient_row["id"]
+            sent_at = utcnow()
+            opened = random.random() < open_rate
+            click_probability = click_rate / open_rate if open_rate > 0 else 0.0
+            clicked = opened and (random.random() < click_probability)
+            conn.execute(
+                """
+                INSERT INTO contact_engagement_events (contact_id, campaign_id, opened, clicked, sent_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (contact_id, campaign_id, 1 if opened else 0, 1 if clicked else 0, sent_at),
+            )
+            update_contact_engagement(conn, contact_id)
+
+    opens_payload = json.loads(r["opens_by_hour"]) if r["opens_by_hour"] else [0] * 24
     return AnalyticsOut(
         id=r["id"],
         campaign_id=r["campaign_id"],
@@ -360,6 +412,9 @@ def send_campaign_now(campaign_id: int) -> AnalyticsOut:
         click_rate=r["click_rate"],
         unsubscribe_rate=r["unsubscribe_rate"],
         sms_delivery_rate=r["sms_delivery_rate"],
+        sent_count=r["sent_count"],
+        opens_by_hour=opens_payload,
+        top_clicked_link=r["top_clicked_link"],
         created_at=datetime.fromisoformat(r["created_at"]),
     )
 
@@ -396,6 +451,7 @@ def get_campaign_analytics(campaign_id: int) -> list[AnalyticsOut]:
         ).fetchall()
     out: list[AnalyticsOut] = []
     for r in rows:
+        opens_payload = json.loads(r["opens_by_hour"]) if r["opens_by_hour"] else [0] * 24
         out.append(
             AnalyticsOut(
                 id=r["id"],
@@ -404,6 +460,9 @@ def get_campaign_analytics(campaign_id: int) -> list[AnalyticsOut]:
                 click_rate=r["click_rate"],
                 unsubscribe_rate=r["unsubscribe_rate"],
                 sms_delivery_rate=r["sms_delivery_rate"],
+                sent_count=r["sent_count"],
+                opens_by_hour=opens_payload,
+                top_clicked_link=r["top_clicked_link"],
                 created_at=datetime.fromisoformat(r["created_at"]),
             )
         )
@@ -424,6 +483,9 @@ def list_all_analytics() -> list[AnalyticsOut]:
             click_rate=r["click_rate"],
             unsubscribe_rate=r["unsubscribe_rate"],
             sms_delivery_rate=r["sms_delivery_rate"],
+            sent_count=r["sent_count"],
+            opens_by_hour=json.loads(r["opens_by_hour"]) if r["opens_by_hour"] else [0] * 24,
+            top_clicked_link=r["top_clicked_link"],
             created_at=datetime.fromisoformat(r["created_at"]),
         )
         for r in rows

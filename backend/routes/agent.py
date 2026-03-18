@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from segmentation import get_segment_breakdown
 from agent.campaign_agent import plan_campaign
 from database import get_conn
 from models import AgentLogOut, AgentPlanRequest, AgentPlanResponse
@@ -12,8 +13,20 @@ router = APIRouter(prefix="/api/agent", tags=["agent"])
 
 @router.post("/plan-campaign", response_model=AgentPlanResponse)
 def agent_plan_campaign(payload: AgentPlanRequest) -> AgentPlanResponse:
-    segments = ["ecommerce", "saas", "local_business"]
-    plan, activity, _model_used = plan_campaign(goal=payload.goal, segments=segments)
+    with get_conn() as conn:
+        breakdown = get_segment_breakdown(conn)
+
+    if not breakdown:
+        breakdown = [
+            {
+                "name": "general",
+                "contact_count": 0,
+                "avg_engagement": 0.0,
+                "recommended_send_time": "Tuesday 09:00",
+            }
+        ]
+
+    plan, activity, _model_used = plan_campaign(goal=payload.goal, segments=breakdown)
 
     with get_conn() as conn:
         # audience count = number of contacts in that segment
@@ -22,6 +35,10 @@ def agent_plan_campaign(payload: AgentPlanRequest) -> AgentPlanResponse:
             (f"%{plan.segment}%",),
         ).fetchone()
         audience_count = int(r["c"]) if r else 0
+
+        breakdown_map = {item["name"]: item for item in breakdown}
+        if plan.segment in breakdown_map:
+            audience_count = breakdown_map[plan.segment]["contact_count"]
 
         for msg in activity:
             conn.execute(
@@ -38,6 +55,7 @@ def agent_plan_campaign(payload: AgentPlanRequest) -> AgentPlanResponse:
         reasoning=plan.reasoning,
         audience_count=audience_count,
         activity=activity,
+        segment_breakdown=breakdown,
     )
 
 

@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException
 
 from database import get_conn
 from models import ContactCreate, ContactOut, ContactUpdate
+from segmentation import update_contact_engagement
 
 
 router = APIRouter(prefix="/api/contacts", tags=["contacts"])
@@ -13,13 +14,25 @@ router = APIRouter(prefix="/api/contacts", tags=["contacts"])
 
 def _row_to_contact(row) -> ContactOut:
     tags = [t for t in (row["tags"] or "").split(",") if t]
+    last_opened = (
+        datetime.fromisoformat(row["last_opened_at"]) if row["last_opened_at"] else None
+    )
+    last_clicked = (
+        datetime.fromisoformat(row["last_clicked_at"]) if row["last_clicked_at"] else None
+    )
     return ContactOut(
         id=row["id"],
         name=row["name"],
         email=row["email"],
         phone=row["phone"],
         tags=tags,
+        company=row["company"],
+        industry=row["industry"],
         created_at=datetime.fromisoformat(row["created_at"]),
+        last_opened_at=last_opened,
+        last_clicked_at=last_clicked,
+        total_campaigns_received=row["total_campaigns_received"],
+        engagement_score=row["engagement_score"],
     )
 
 
@@ -43,17 +56,31 @@ def create_contact(payload: ContactCreate) -> ContactOut:
     with get_conn() as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO contacts (name, email, phone, tags, created_at) VALUES (?, ?, ?, ?, ?)",
+                """
+                INSERT INTO contacts (
+                  name, email, phone, tags, company, industry, created_at,
+                  last_opened_at, last_clicked_at, total_campaigns_received, engagement_score
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
                 (
                     payload.name,
                     payload.email,
                     payload.phone,
                     ",".join(payload.tags),
+                    payload.company,
+                    payload.industry or "general",
                     datetime.utcnow().isoformat(),
+                    None,
+                    None,
+                    0,
+                    0.0,
                 ),
             )
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
+
+        update_contact_engagement(conn, int(cur.lastrowid))
 
         row = conn.execute(
             "SELECT * FROM contacts WHERE id = ?", (cur.lastrowid,)
@@ -85,10 +112,12 @@ def update_contact(contact_id: int, payload: ContactUpdate) -> ContactOut:
         email = payload.email if payload.email is not None else row["email"]
         phone = payload.phone if payload.phone is not None else row["phone"]
         tags = ",".join(payload.tags) if payload.tags is not None else row["tags"]
+        company = payload.company if payload.company is not None else row["company"]
+        industry = payload.industry if payload.industry is not None else row["industry"]
         try:
             conn.execute(
-                "UPDATE contacts SET name=?, email=?, phone=?, tags=? WHERE id=?",
-                (name, email, phone, tags, contact_id),
+                "UPDATE contacts SET name=?, email=?, phone=?, tags=?, company=?, industry=? WHERE id=?",
+                (name, email, phone, tags, company, industry, contact_id),
             )
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
