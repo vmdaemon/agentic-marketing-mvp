@@ -1,4 +1,4 @@
-## LaunchPad Marketing — Agentic Email & SMS MVP (2026)
+## Agentic Marketing — Agentic Email & SMS MVP (2026)
 
 An enterprise-grade marketing operations sandbox: agent-assisted campaign generation, behavior-based segmentation, rich campaign templates, and realistic analytics — all seeded so the product demos like a live production instance.
 
