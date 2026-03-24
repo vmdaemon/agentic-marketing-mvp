@@ -40,7 +40,7 @@ def utcnow_dt() -> datetime:
 def normalize_phone(phone: str) -> str:
     """Best-effort phone normalization.
 
-    This MVP keeps it simple and aims for '+<digits>' E.164-like format.
+    This implementation keeps it simple and aims for '+<digits>' E.164-like format.
     """
     raw = (phone or "").strip()
     if not raw:

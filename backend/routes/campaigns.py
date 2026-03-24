@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
 
 
 def _validate_cron_expr(expr: str) -> None:
-    """Very small MVP cron validator.
+    """Small cron validator.
 
     Supports 5-field cron: "min hour dom mon dow".
     Accepts: "*", "*/n", "a", "a-b", "a,b,c" (combinations).

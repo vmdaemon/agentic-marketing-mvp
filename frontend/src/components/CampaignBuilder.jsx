@@ -1052,7 +1052,7 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
       <div className="space-y-6">
         <AgentLog />
         <div className="subtle-card p-5 text-xs text-[rgba(233,240,245,0.7)]">
-          <div className="text-sm font-semibold text-[rgba(233,240,245,0.92)]">MVP Notes</div>
+                <div className="text-sm font-semibold text-[rgba(233,240,245,0.92)]">Notes</div>
           <div className="mt-2 leading-relaxed">No real email/SMS sending. “Send Now” generates mock analytics.</div>
         </div>
       </div>

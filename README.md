@@ -1,4 +1,4 @@
-## Agentic Marketing Campaigner — Agentic Email & SMS MVP (2026)
+## Agentic Marketing Campaigner — Agentic Email & SMS for SMB (2026)
 
 An enterprise-grade marketing operations sandbox: agent-assisted campaign generation, behavior-based segmentation, rich campaign templates, and realistic analytics — all seeded so the product demos like a live production instance.
 
@@ -15,7 +15,7 @@ An enterprise-grade marketing operations sandbox: agent-assisted campaign genera
 ## Quick start
 
 ```bash
-cd /Users/vamadha/launchpad-marketing-mvp
+cd /Users/vamadha/agentic-marketing-mvp
 bash setup.sh
 ```
 
@@ -152,7 +152,7 @@ The Contacts tab now mirrors an enterprise CRM experience:
 - Mailpit is auto-started by `setup.sh` when available (`MAILPIT_BIN` override supported). Logs land in `mailpit.log`. To tail it:
 
   ```bash
-  tail -f /Users/vamadha/launchpad-marketing-mvp/mailpit.log
+tail -f /Users/vamadha/agentic-marketing-mvp/mailpit.log
   ```
 
   Manual start alternative:
@@ -194,7 +194,7 @@ The Contacts tab now mirrors an enterprise CRM experience:
 - **Company name:** `Agentic Marketing Campaigner`
 - **Default sender:** `noreply@agenticmarketingcampaigner.ai` (mock only)
 - **Timezone:** UTC (consistent scheduling)
-- **CORS/Auth:** open (MVP simplicity)
+- **CORS/Auth:** open (demo-friendly defaults)
 - **SMS providers:**
   - Tier 1: Textbelt (free key `textbelt`, 1 real SMS/day)
   - Tier 2: Twilio (configure credentials)
@@ -260,7 +260,7 @@ git push origin main --tags
 1. Copy environment template:
 
 ```bash
-cd /Users/vamadha/launchpad-marketing-mvp
+cd /Users/vamadha/agentic-marketing-mvp
 cp .env.example .env
 ```
 
