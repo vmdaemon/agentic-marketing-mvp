@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 from agent.campaign_agent import AgentPlan, plan_campaign
 from database import get_conn, utcnow, _generate_opens_by_hour
 from mailer import send_campaign_email
+from unsubscribe import make_unsubscribe_token
 from models import AnalyticsOut, CampaignCreateFromGoal, CampaignOut, CampaignUpdate
 from settings import settings
 from segmentation import get_segment_breakdown, update_contact_engagement
@@ -500,7 +501,17 @@ def send_campaign_now(
 
         audience_payload, _summary = compute_audience(conn, campaign_id)
         recipients_rows = audience_payload
-        recipients = [{"name": r["name"], "email": r["email"]} for r in recipients_rows]
+        email_rows = [
+            r for r in recipients_rows if int(r.get("email_opted_out") or 0) != 1
+        ]
+        recipients = [{"name": r["name"], "email": r["email"]} for r in email_rows]
+        unsubscribe_map = {
+            r[
+                "email"
+            ]: f"http://127.0.0.1:8000/api/unsubscribe?token={make_unsubscribe_token(int(r['id']))}"
+            for r in email_rows
+            if r.get("email")
+        }
         sent_count = 0
 
         if send_email:
@@ -509,6 +520,7 @@ def send_campaign_now(
                     subject=row["email_subject"],
                     html_body=row["email_body"],
                     recipients=recipients,
+                    unsubscribe_url_by_recipient=unsubscribe_map,
                 )
                 if sent_count:
                     _log(

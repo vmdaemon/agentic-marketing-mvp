@@ -50,6 +50,14 @@ class Contact(Base):
     )
     sms_opt_out_source: Mapped[str | None] = mapped_column(String, nullable=True)
 
+    email_opted_out: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    email_opted_out_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    email_opt_out_source: Mapped[str | None] = mapped_column(String, nullable=True)
+
 
 class Campaign(Base):
     __tablename__ = "campaigns"

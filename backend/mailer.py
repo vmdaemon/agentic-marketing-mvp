@@ -20,6 +20,7 @@ def send_campaign_email(
     subject: str,
     html_body: str,
     recipients: Iterable[Mapping[str, str]],
+    unsubscribe_url_by_recipient: Mapping[str, str] | None = None,
 ) -> int:
     recipients = list(recipients)
     if not recipients:
@@ -35,17 +36,31 @@ def send_campaign_email(
             server.login(settings.smtp_username, settings.smtp_password or "")
 
         sent_count = 0
+        unsubscribe_url_by_recipient = unsubscribe_url_by_recipient or {}
+
         for recipient in recipients:
+            email = recipient["email"]
+            unsub_url = unsubscribe_url_by_recipient.get(email)
+
+            html = html_body or "<p></p>"
+            if unsub_url:
+                html = (
+                    html
+                    + f'\n<hr /><p style="font-size:12px;color:#666">'
+                    + f'<a href="{unsub_url}">Unsubscribe</a>'
+                    + "</p>"
+                )
+
             msg = EmailMessage()
             msg["Subject"] = subject
             msg["From"] = from_header
-            msg["To"] = formataddr((recipient.get("name") or "", recipient["email"]))
+            msg["To"] = formataddr((recipient.get("name") or "", email))
 
             if plain_text:
                 msg.set_content(plain_text)
             else:
                 msg.set_content(" ")
-            msg.add_alternative(html_body or "<p></p>", subtype="html")
+            msg.add_alternative(html, subtype="html")
 
             server.send_message(msg)
             sent_count += 1

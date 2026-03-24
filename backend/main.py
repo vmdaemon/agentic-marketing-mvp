@@ -5,6 +5,8 @@ from pathlib import Path
 
 from db import init_engine
 from seed_postgres import should_seed_from_env, seed_if_empty
+
+from routes.unsubscribe import router as unsubscribe_router
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
@@ -24,6 +26,8 @@ def _read_version() -> str:
 
 
 app = FastAPI(title="Agentic Marketing Campaigner", version=_read_version())
+
+app.include_router(unsubscribe_router)
 
 
 @app.on_event("startup")
