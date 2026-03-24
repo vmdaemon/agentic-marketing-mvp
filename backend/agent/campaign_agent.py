@@ -13,9 +13,9 @@ OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODEL = "llama3"
 FALLBACK_MODEL = "mistral"
 try:
-    TIMEOUT_S = float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "180"))
+    TIMEOUT_S = float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "8"))
 except ValueError:
-    TIMEOUT_S = 180.0
+    TIMEOUT_S = 8.0
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,13 @@ def _ollama_chat(model: str, goal: str, segments: list[dict]) -> dict:
         ],
     }
 
-    with httpx.Client(timeout=TIMEOUT_S) as client:
+    # Use explicit connect/read/write timeouts so we fail fast when Ollama isn't running.
+    timeout = httpx.Timeout(
+        connect=0.5, read=TIMEOUT_S, write=TIMEOUT_S, pool=TIMEOUT_S
+    )
+    with httpx.Client(timeout=timeout) as client:
+        # Fast pre-flight check: avoids hanging when Ollama isn't running.
+        client.get(f"{OLLAMA_URL}/api/tags")
         r = client.post(f"{OLLAMA_URL}/api/chat", json=payload)
         r.raise_for_status()
         data = r.json()
