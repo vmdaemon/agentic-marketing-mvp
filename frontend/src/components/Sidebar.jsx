@@ -4,6 +4,7 @@ export default function Sidebar({ active, onNavigate }) {
     { key: 'templates', label: 'Templates' },
     { key: 'contacts', label: 'Contacts' },
     { key: 'analytics', label: 'Analytics' },
+    { key: 'sms_logs', label: 'SMS Logs' },
   ]
 
   return (

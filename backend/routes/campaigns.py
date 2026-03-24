@@ -4,8 +4,10 @@ import ast
 import random
 import json
 import re
+import time
+from typing import Annotated
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from agent.campaign_agent import AgentPlan, plan_campaign
 from database import get_conn, utcnow, _generate_opens_by_hour
@@ -13,9 +15,86 @@ from mailer import send_campaign_email
 from models import AnalyticsOut, CampaignCreateFromGoal, CampaignOut, CampaignUpdate
 from settings import settings
 from segmentation import get_segment_breakdown, update_contact_engagement
+from sms_service import SMSService, normalize_phone
+from routes.audience import compute_audience
 
 
 router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
+
+
+def _validate_cron_expr(expr: str) -> None:
+    """Very small MVP cron validator.
+
+    Supports 5-field cron: "min hour dom mon dow".
+    Accepts: "*", "*/n", "a", "a-b", "a,b,c" (combinations).
+
+    This is intended for storage + display (persist-only recurring) and not a full cron engine.
+    """
+
+    parts = (expr or "").strip().split()
+    if len(parts) != 5:
+        raise HTTPException(
+            status_code=422,
+            detail="cron_expr must have 5 fields (min hour dom mon dow)",
+        )
+
+    ranges: list[tuple[int, int]] = [
+        (0, 59),  # minute
+        (0, 23),  # hour
+        (1, 31),  # day of month
+        (1, 12),  # month
+        (0, 6),  # day of week
+    ]
+
+    def _validate_field(token: str, lo: int, hi: int, name: str) -> None:
+        if token == "*":
+            return
+        if token.startswith("*/"):
+            step_str = token[2:]
+            if not step_str.isdigit() or int(step_str) <= 0:
+                raise HTTPException(status_code=422, detail=f"Invalid cron {name} step")
+            return
+
+        for chunk in token.split(","):
+            chunk = chunk.strip()
+            if not chunk:
+                raise HTTPException(
+                    status_code=422, detail=f"Invalid cron {name} field"
+                )
+            if "-" in chunk:
+                a, b = chunk.split("-", 1)
+                if not a.isdigit() or not b.isdigit():
+                    raise HTTPException(
+                        status_code=422, detail=f"Invalid cron {name} range"
+                    )
+                av, bv = int(a), int(b)
+                if av > bv or av < lo or bv > hi:
+                    raise HTTPException(
+                        status_code=422, detail=f"Cron {name} out of range"
+                    )
+            else:
+                if not chunk.isdigit():
+                    raise HTTPException(
+                        status_code=422, detail=f"Invalid cron {name} value"
+                    )
+                v = int(chunk)
+                if v < lo or v > hi:
+                    raise HTTPException(
+                        status_code=422, detail=f"Cron {name} out of range"
+                    )
+
+    for token, (lo, hi), name in zip(
+        parts,
+        ranges,
+        ["minute", "hour", "day_of_month", "month", "day_of_week"],
+        strict=True,
+    ):
+        _validate_field(token, lo, hi, name)
+
+
+def _normalize_timezone(tz: str | None) -> str:
+    value = (tz or "").strip()
+    return value or "UTC"
 
 
 SEGMENT_INDUSTRY_MAP = {
@@ -42,6 +121,12 @@ def _row_to_campaign(row) -> CampaignOut:
         scheduled_at=datetime.fromisoformat(row["scheduled_at"])
         if row["scheduled_at"]
         else None,
+        schedule_mode=row["schedule_mode"] if "schedule_mode" in row.keys() else None,
+        timezone=row["timezone"] if "timezone" in row.keys() else None,
+        cron_expr=row["cron_expr"] if "cron_expr" in row.keys() else None,
+        next_run_at=datetime.fromisoformat(row["next_run_at"])
+        if ("next_run_at" in row.keys() and row["next_run_at"])
+        else None,
         status=row["status"],
         created_at=datetime.fromisoformat(row["created_at"]),
     )
@@ -56,7 +141,9 @@ def _clean_title(text: str) -> str:
 
 def _generate_campaign_name(goal: str, plan: AgentPlan) -> str:
     now = datetime.now(timezone.utc)
-    segment_label = plan.segment.replace("_", " ").title() if plan.segment else "Campaign"
+    segment_label = (
+        plan.segment.replace("_", " ").title() if plan.segment else "Campaign"
+    )
     title_source = plan.subject_line or goal
     title = _clean_title(title_source)
     timestamp = now.strftime("%b %d %Y %H:%M")
@@ -157,20 +244,45 @@ def create_campaign_from_goal(payload: CampaignCreateFromGoal) -> CampaignOut:
         activity = list(plan_preview.activity or [])
         activity.append("Using existing preview → no additional agent call required")
         model_used = "preview"
-        segment_breakdown = [dict(item) for item in plan_preview.segment_breakdown or []]
+        segment_breakdown = [
+            dict(item) for item in plan_preview.segment_breakdown or []
+        ]
     else:
         segment_breakdown = breakdown if breakdown else []
-        plan, activity, model_used = plan_campaign(goal=payload.goal, segments=segment_breakdown)
+        plan, activity, model_used = plan_campaign(
+            goal=payload.goal, segments=segment_breakdown
+        )
+
+    chosen_segment = payload.segment or plan.segment
+    # Keep plan content, but allow user to override targeting segment.
+    plan = AgentPlan(
+        segment=str(chosen_segment),
+        subject_line=str(plan.subject_line),
+        email_body=str(plan.email_body),
+        sms_body=str(plan.sms_body),
+        recommended_send_time=str(plan.recommended_send_time),
+        reasoning=str(plan.reasoning or ""),
+    )
 
     name = payload.name or _generate_campaign_name(payload.goal, plan)
-    industry_value = payload.industry or SEGMENT_INDUSTRY_MAP.get(plan.segment, "general")
+    industry_value = payload.industry or SEGMENT_INDUSTRY_MAP.get(
+        str(chosen_segment), "general"
+    )
 
     if payload.action == "schedule":
         status = "Scheduled"
         scheduled_at_val = _resolve_scheduled_at(plan.recommended_send_time)
+        schedule_mode = "once"
+        timezone_val = "UTC"
+        cron_expr_val = None
+        next_run_at_val = None
     else:
         status = "Draft"
         scheduled_at_val = None
+        schedule_mode = "once"
+        timezone_val = "UTC"
+        cron_expr_val = None
+        next_run_at_val = None
 
     with get_conn() as conn:
         _log(conn, f"Agent model used → {model_used}")
@@ -180,8 +292,10 @@ def create_campaign_from_goal(payload: CampaignCreateFromGoal) -> CampaignOut:
         cur = conn.execute(
             """
             INSERT INTO campaigns
-              (name, goal, segment, industry, email_subject, email_body, sms_body, scheduled_at, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              (name, goal, segment, industry, email_subject, email_body, sms_body, scheduled_at,
+               schedule_mode, timezone, cron_expr, next_run_at,
+               status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 name,
@@ -192,6 +306,10 @@ def create_campaign_from_goal(payload: CampaignCreateFromGoal) -> CampaignOut:
                 plan.email_body,
                 plan.sms_body,
                 scheduled_at_val,
+                schedule_mode,
+                timezone_val,
+                cron_expr_val,
+                next_run_at_val,
                 status,
                 utcnow(),
             ),
@@ -243,10 +361,42 @@ def update_campaign(campaign_id: int, payload: CampaignUpdate) -> CampaignOut:
         elif payload.status and payload.status.lower() == "draft":
             scheduled = None
 
+        schedule_mode = row["schedule_mode"] if "schedule_mode" in row.keys() else None
+        if payload.schedule_mode is not None:
+            schedule_mode = payload.schedule_mode
+
+        timezone_val = row["timezone"] if "timezone" in row.keys() else None
+        if payload.timezone is not None:
+            timezone_val = _normalize_timezone(payload.timezone)
+        if not timezone_val:
+            timezone_val = "UTC"
+
+        cron_expr_val = row["cron_expr"] if "cron_expr" in row.keys() else None
+        next_run_at_val = row["next_run_at"] if "next_run_at" in row.keys() else None
+
+        if payload.cron_expr is not None:
+            cron_candidate = payload.cron_expr.strip()
+            if cron_candidate:
+                _validate_cron_expr(cron_candidate)
+                cron_expr_val = cron_candidate
+                # persist-only: don't attempt full cron next-run evaluation yet
+                next_run_at_val = None
+                scheduled = None
+                schedule_mode = "cron"
+            else:
+                cron_expr_val = None
+                next_run_at_val = None
+                if schedule_mode == "cron":
+                    schedule_mode = "once"
+
+        if payload.next_run_at is not None:
+            next_run_at_val = payload.next_run_at.isoformat()
+
         conn.execute(
             """
             UPDATE campaigns
-            SET name=?, goal=?, segment=?, industry=?, email_subject=?, email_body=?, sms_body=?, scheduled_at=?, status=?
+            SET name=?, goal=?, segment=?, industry=?, email_subject=?, email_body=?, sms_body=?,
+                scheduled_at=?, schedule_mode=?, timezone=?, cron_expr=?, next_run_at=?, status=?
             WHERE id=?
             """,
             (
@@ -258,11 +408,26 @@ def update_campaign(campaign_id: int, payload: CampaignUpdate) -> CampaignOut:
                 pick("email_body", payload.email_body),
                 pick("sms_body", payload.sms_body),
                 scheduled,
+                schedule_mode,
+                timezone_val,
+                cron_expr_val,
+                next_run_at_val,
                 pick("status", payload.status),
                 campaign_id,
             ),
         )
         _log(conn, "Campaign updated by user", campaign_id=campaign_id)
+
+        # If segment changed, refresh industry to match unless explicitly set.
+        if payload.segment is not None and payload.industry is None:
+            current_industry = (
+                row["industry"] if "industry" in row.keys() else "general"
+            )
+            industry_guess = SEGMENT_INDUSTRY_MAP.get(payload.segment, current_industry)
+            conn.execute(
+                "UPDATE campaigns SET industry=? WHERE id=?",
+                (industry_guess, campaign_id),
+            )
         updated = conn.execute(
             "SELECT * FROM campaigns WHERE id = ?", (campaign_id,)
         ).fetchone()
@@ -280,7 +445,9 @@ def regenerate_campaign(campaign_id: int) -> CampaignOut:
 
     with get_conn() as conn:
         breakdown = get_segment_breakdown(conn)
-    plan, activity, model_used = plan_campaign(goal=row["goal"], segments=breakdown if breakdown else [])
+    plan, activity, model_used = plan_campaign(
+        goal=row["goal"], segments=breakdown if breakdown else []
+    )
 
     with get_conn() as conn:
         _log(conn, f"Regenerating via agent ({model_used})", campaign_id=campaign_id)
@@ -317,7 +484,11 @@ def _generate_mock_analytics() -> tuple[float, float, float, float]:
 
 
 @router.post("/{campaign_id}/send", response_model=AnalyticsOut)
-def send_campaign_now(campaign_id: int) -> AnalyticsOut:
+def send_campaign_now(
+    campaign_id: int,
+    send_email: Annotated[bool, Query()] = True,
+    send_sms: Annotated[bool, Query()] = True,
+) -> AnalyticsOut:
     with get_conn() as conn:
         row = conn.execute(
             "SELECT * FROM campaigns WHERE id = ?", (campaign_id,)
@@ -325,42 +496,126 @@ def send_campaign_now(campaign_id: int) -> AnalyticsOut:
         if not row:
             raise HTTPException(status_code=404, detail="Campaign not found")
 
-        recipients_rows = conn.execute(
-            "SELECT id, name, email FROM contacts WHERE tags LIKE ?",
-            (f"%{row['segment']}%",),
-        ).fetchall()
+        # send_email/send_sms are controlled via query params.
+
+        audience_payload, _summary = compute_audience(conn, campaign_id)
+        recipients_rows = audience_payload
         recipients = [{"name": r["name"], "email": r["email"]} for r in recipients_rows]
         sent_count = 0
-        try:
-            sent_count = send_campaign_email(
-                subject=row["email_subject"],
-                html_body=row["email_body"],
-                recipients=recipients,
-            )
-            if sent_count:
+
+        if send_email:
+            try:
+                sent_count = send_campaign_email(
+                    subject=row["email_subject"],
+                    html_body=row["email_body"],
+                    recipients=recipients,
+                )
+                if sent_count:
+                    _log(
+                        conn,
+                        f"Dispatched email via SMTP ({settings.smtp_host}:{settings.smtp_port}) "
+                        f"to {sent_count} recipient(s)",
+                        campaign_id=campaign_id,
+                    )
+                else:
+                    _log(
+                        conn,
+                        "SMTP dispatch skipped (no matching recipients)",
+                        campaign_id=campaign_id,
+                    )
+            except Exception as exc:  # pragma: no cover - best-effort logging
                 _log(
                     conn,
-                    f"Dispatched email via SMTP ({settings.smtp_host}:{settings.smtp_port}) "
-                    f"to {sent_count} recipient(s)",
+                    f"SMTP dispatch failed → {exc}",
                     campaign_id=campaign_id,
                 )
-            else:
-                _log(
-                    conn,
-                    "SMTP dispatch skipped (no matching recipients)",
-                    campaign_id=campaign_id,
+
+        sms_sent = 0
+        sms_delivered = 0
+        sms_failed = 0
+        sms_opted_out = 0
+        if send_sms:
+            service = SMSService()
+            if send_email:
+                time.sleep(2)
+            for rcp in recipients_rows:
+                phone = normalize_phone(rcp.get("phone") or "")
+                if not phone:
+                    continue
+                if int(rcp.get("sms_opted_out") or 0) == 1:
+                    sms_opted_out += 1
+                    conn.execute(
+                        """
+                        INSERT INTO sms_messages
+                          (campaign_id, contact_id, provider, to_phone, from_phone, body, status,
+                           error_code, error_message, provider_message_id, quota_remaining,
+                           created_at, updated_at, delivered_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            campaign_id,
+                            rcp["id"],
+                            "mock",
+                            phone,
+                            None,
+                            row["sms_body"],
+                            "blocked",
+                            "opted_out",
+                            "Contact opted out of SMS",
+                            None,
+                            None,
+                            utcnow(),
+                            utcnow(),
+                            None,
+                        ),
+                    )
+                    continue
+
+                receipt = service.send(phone, row["sms_body"], mode=settings.sms_mode)
+                status = receipt.status
+                if receipt.provider == "mock":
+                    status = "mock_sent"
+                if receipt.success:
+                    sms_sent += 1
+                    if status in {"delivered", "mock_sent"}:
+                        sms_delivered += 1
+                else:
+                    sms_failed += 1
+
+                conn.execute(
+                    """
+                    INSERT INTO sms_messages
+                      (campaign_id, contact_id, provider, to_phone, from_phone, body, status,
+                       error_code, error_message, provider_message_id, quota_remaining,
+                       created_at, updated_at, delivered_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        campaign_id,
+                        rcp["id"],
+                        receipt.provider,
+                        phone,
+                        settings.twilio_from_number
+                        if receipt.provider == "twilio"
+                        else None,
+                        row["sms_body"],
+                        status,
+                        receipt.error_code,
+                        receipt.error_message,
+                        receipt.message_id if receipt.provider == "twilio" else None,
+                        receipt.quota_remaining,
+                        utcnow(),
+                        utcnow(),
+                        receipt.delivered_at,
+                    ),
                 )
-        except Exception as exc:  # pragma: no cover - best-effort logging
-            _log(
-                conn,
-                f"SMTP dispatch failed → {exc}",
-                campaign_id=campaign_id,
-            )
 
         conn.execute("UPDATE campaigns SET status=? WHERE id=?", ("Sent", campaign_id))
         _log(conn, "Campaign sent (mock)", campaign_id=campaign_id)
 
         open_rate, click_rate, unsub_rate, sms_delivery = _generate_mock_analytics()
+        if send_sms and sms_sent > 0:
+            sms_delivery = round((sms_delivered / sms_sent), 3)
         sent_total = sent_count if sent_count else len(recipients_rows)
         estimated_opens = max(0, int(round(sent_total * open_rate)))
         opens_by_hour = _generate_opens_by_hour(estimated_opens)
@@ -400,7 +655,13 @@ def send_campaign_now(campaign_id: int) -> AnalyticsOut:
                 INSERT INTO contact_engagement_events (contact_id, campaign_id, opened, clicked, sent_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (contact_id, campaign_id, 1 if opened else 0, 1 if clicked else 0, sent_at),
+                (
+                    contact_id,
+                    campaign_id,
+                    1 if opened else 0,
+                    1 if clicked else 0,
+                    sent_at,
+                ),
             )
             update_contact_engagement(conn, contact_id)
 
@@ -428,8 +689,20 @@ def schedule_campaign(campaign_id: int, scheduled_at: datetime) -> CampaignOut:
         if not row:
             raise HTTPException(status_code=404, detail="Campaign not found")
         conn.execute(
-            "UPDATE campaigns SET scheduled_at=?, status=? WHERE id=?",
-            (scheduled_at.isoformat(), "Scheduled", campaign_id),
+            """
+            UPDATE campaigns
+            SET scheduled_at=?, status=?, schedule_mode=?, timezone=?, cron_expr=?, next_run_at=?
+            WHERE id=?
+            """,
+            (
+                scheduled_at.isoformat(),
+                "Scheduled",
+                "once",
+                "UTC",
+                None,
+                None,
+                campaign_id,
+            ),
         )
         _log(
             conn,
@@ -451,7 +724,9 @@ def get_campaign_analytics(campaign_id: int) -> list[AnalyticsOut]:
         ).fetchall()
     out: list[AnalyticsOut] = []
     for r in rows:
-        opens_payload = json.loads(r["opens_by_hour"]) if r["opens_by_hour"] else [0] * 24
+        opens_payload = (
+            json.loads(r["opens_by_hour"]) if r["opens_by_hour"] else [0] * 24
+        )
         out.append(
             AnalyticsOut(
                 id=r["id"],
@@ -484,7 +759,9 @@ def list_all_analytics() -> list[AnalyticsOut]:
             unsubscribe_rate=r["unsubscribe_rate"],
             sms_delivery_rate=r["sms_delivery_rate"],
             sent_count=r["sent_count"],
-            opens_by_hour=json.loads(r["opens_by_hour"]) if r["opens_by_hour"] else [0] * 24,
+            opens_by_hour=json.loads(r["opens_by_hour"])
+            if r["opens_by_hour"]
+            else [0] * 24,
             top_clicked_link=r["top_clicked_link"],
             created_at=datetime.fromisoformat(r["created_at"]),
         )

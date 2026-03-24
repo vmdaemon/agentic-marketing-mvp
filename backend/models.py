@@ -71,6 +71,7 @@ class CampaignCreateFromGoal(BaseModel):
     industry: str | None = None
     action: Literal["schedule", "draft"] = "schedule"
     plan_preview: AgentPlanResponse | None = None
+    segment: str | None = None
 
 
 class CampaignUpdate(BaseModel):
@@ -82,6 +83,10 @@ class CampaignUpdate(BaseModel):
     email_body: str | None = None
     sms_body: str | None = None
     scheduled_at: datetime | None = None
+    schedule_mode: Literal["once", "cron"] | None = None
+    timezone: str | None = None
+    cron_expr: str | None = None
+    next_run_at: datetime | None = None
     status: str | None = None
 
 
@@ -97,6 +102,10 @@ class CampaignOut(BaseModel):
     email_body: str
     sms_body: str
     scheduled_at: datetime | None
+    schedule_mode: str | None = None
+    timezone: str | None = None
+    cron_expr: str | None = None
+    next_run_at: datetime | None = None
     status: str
     created_at: datetime
 

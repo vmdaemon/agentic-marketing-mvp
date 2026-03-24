@@ -49,7 +49,7 @@ def _ollama_chat(model: str, goal: str, segments: list[dict]) -> dict:
             {
                 "role": "user",
                 "content": (
-                    f"Company: LaunchPad Marketing\n"
+                    f"Company: Agentic Marketing Campaigner\n"
                     f"Timezone: UTC\n"
                     f"Available audience segments: {segment_names}\n"
                     f"Segment intelligence:\n{segment_summary}\n\n"
@@ -99,20 +99,22 @@ def plan_campaign(goal: str, segments: list[dict]) -> tuple[AgentPlan, list[str]
                     "<p>Hi there,</p>"
                     "<p>We noticed you haven’t had a chance to check in lately. To make it easy to jump back in, "
                     "we’re offering <strong>20% off your next month</strong> this week.</p>"
-                    '<p><img src="https://placehold.co/600x200" alt="LaunchPad Marketing" /></p>'
+                    '<p><img src="https://placehold.co/600x200" alt="Agentic Marketing Campaigner" /></p>'
                     "<p>In just a few minutes, you can:</p>"
                     "<ul><li>Reconnect your workspace</li><li>Turn on weekly insights</li><li>Invite one teammate</li></ul>"
-                    '<p><a href="https://launchpad.local"><strong>Reactivate with 20% off</strong></a></p>'
-                    "<p>— LaunchPad Marketing</p>"
+                    '<p><a href="https://agentic.local"><strong>Reactivate with 20% off</strong></a></p>'
+                    "<p>— Agentic Marketing Campaigner</p>"
                     "</div>"
                 ),
-                "sms_body": "LaunchPad: Come back this week for 20% off your next month. Reactivate here: https://launchpad.local Reply STOP to unsubscribe",
+                "sms_body": "Agentic Marketing Campaigner: Come back this week for 20% off your next month. Reactivate here: https://agentic.local Reply STOP to unsubscribe",
                 "recommended_send_time": "Tuesday 09:00",
                 "reasoning": "Re-engagement offers typically perform best mid-week mornings; SaaS users check inbox early in workday.",
             }
 
     plan = AgentPlan(
-        segment=str(plan_json.get("segment", segment_names[0] if segment_names else "general")),
+        segment=str(
+            plan_json.get("segment", segment_names[0] if segment_names else "general")
+        ),
         subject_line=str(plan_json.get("subject_line", ""))[:60],
         email_body=str(plan_json.get("email_body", "")),
         sms_body=str(plan_json.get("sms_body", ""))[:200],

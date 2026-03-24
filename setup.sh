@@ -12,14 +12,86 @@ MAILPIT_LOG="$ROOT_DIR/mailpit.log"
 MAILPIT_SMTP_PORT=${MAILPIT_SMTP_PORT:-1025}
 MAILPIT_UI_PORT=${MAILPIT_UI_PORT:-8025}
 
-echo "==> LaunchPad Marketing MVP setup"
+echo "==> Agentic Marketing Campaigner setup"
+
+pip_install() {
+  local args=("$@")
+  local pip_args=()
+
+  # Corporate proxy / custom index support.
+  # Usage examples:
+  #   PIP_INDEX_URL=https://my-artifactory/api/pypi/pypi/simple
+  #   PIP_EXTRA_INDEX_URL=https://pypi.org/simple
+  if [[ -n "${PIP_INDEX_URL:-}" ]]; then
+    pip_args+=("--index-url" "$PIP_INDEX_URL")
+  fi
+  if [[ -n "${PIP_EXTRA_INDEX_URL:-}" ]]; then
+    pip_args+=("--extra-index-url" "$PIP_EXTRA_INDEX_URL")
+  fi
+
+  # Custom CA bundle (recommended for MITM proxies).
+  # Point this at your corporate root CA bundle (PEM).
+  if [[ -n "${PIP_CERT:-}" ]]; then
+    pip_args+=("--cert" "$PIP_CERT")
+  fi
+
+  # Last-resort escape hatch (NOT default).
+  # If you must bypass cert verification behind a proxy, set:
+  #   LP_PIP_INSECURE=1
+  # and optionally:
+  #   PIP_TRUSTED_HOST=pypi.org,files.pythonhosted.org
+  if [[ "${LP_PIP_INSECURE:-0}" == "1" ]]; then
+    IFS="," read -r -a trusted_hosts <<< "${PIP_TRUSTED_HOST:-pypi.org,files.pythonhosted.org}"
+    for h in "${trusted_hosts[@]}"; do
+      h="$(echo "$h" | xargs)"
+      [[ -n "$h" ]] && pip_args+=("--trusted-host" "$h")
+    done
+  fi
+
+  "$VENV_DIR/bin/pip" install "${pip_args[@]}" "${args[@]}"
+}
+
+pip_help_ssl() {
+  cat <<'EOF'
+
+!! pip failed due to SSL/certificate verification.
+
+Common fix for corporate proxy / MITM TLS:
+  1) Use your corporate PyPI mirror:
+       export PIP_INDEX_URL="https://<your-mirror>/simple"
+       export PIP_EXTRA_INDEX_URL="https://pypi.org/simple"   # optional
+
+  2) OR point pip at your corporate root CA bundle:
+       export PIP_CERT="/path/to/corp-root-ca.pem"
+
+Last resort (dev only; disables host verification for specified hosts):
+       export LP_PIP_INSECURE=1
+       export PIP_TRUSTED_HOST="pypi.org,files.pythonhosted.org"
+
+Then re-run:
+       bash setup.sh
+EOF
+}
 
 echo "==> Backend: creating venv"
 "$PYTHON_BIN" -m venv "$VENV_DIR"
 
 echo "==> Backend: installing dependencies"
-"$VENV_DIR/bin/pip" install --upgrade pip
-"$VENV_DIR/bin/pip" install -r "$BACKEND_DIR/requirements.txt"
+set +e
+pip_install --upgrade pip
+PIP_RC=$?
+if [[ $PIP_RC -ne 0 ]]; then
+  pip_help_ssl
+  exit $PIP_RC
+fi
+
+pip_install -r "$BACKEND_DIR/requirements.txt"
+PIP_RC=$?
+set -e
+if [[ $PIP_RC -ne 0 ]]; then
+  pip_help_ssl
+  exit $PIP_RC
+fi
 
 echo "==> Backend: initializing + seeding database"
 (cd "$BACKEND_DIR" && "$VENV_DIR/bin/python" -c "from database import init_db; init_db()")

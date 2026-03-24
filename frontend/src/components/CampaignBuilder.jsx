@@ -15,6 +15,28 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
   const [editorDraft, setEditorDraft] = useState({ subject: '', body: '', sms: '' })
   const [selectedTemplate, setSelectedTemplate] = useState(null)
   const [segmentSummary, setSegmentSummary] = useState([])
+  const [channels, setChannels] = useState({ email: true, sms: true })
+  const [audience, setAudience] = useState(null)
+  const [contactsIndex, setContactsIndex] = useState([])
+  const [audienceQuery, setAudienceQuery] = useState('')
+  const [segmentOverride, setSegmentOverride] = useState('')
+
+  const [scheduleModalOpen, setScheduleModalOpen] = useState(false)
+  const [scheduleMode, setScheduleMode] = useState('once')
+  const [scheduleTimezone, setScheduleTimezone] = useState(
+    Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+  )
+  const [scheduleOnceAtLocal, setScheduleOnceAtLocal] = useState('')
+  const [scheduleCronExpr, setScheduleCronExpr] = useState('0 9 * * 1-5')
+  const [scheduleSaving, setScheduleSaving] = useState(false)
+
+  function _toUtcIsoFromLocalDatetimeInput(localValue) {
+    if (!localValue) return null
+    // localValue is like "2026-03-23T18:30" in the user's local timezone.
+    const dt = new Date(localValue)
+    if (Number.isNaN(dt.getTime())) return null
+    return dt.toISOString()
+  }
 
   const canPreview = goal.trim().length > 10
 
@@ -24,7 +46,7 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
     const scaffold = [
       trimmed || template.goal_text || '',
       '',
-      'Use the following template blueprint as the starting point. Personalize it for LaunchPad Marketing, keep placeholders in [BRACKETS], and elevate tone for the specified industry.',
+      'Use the following template blueprint as the starting point. Personalize it for Agentic Marketing Campaigner, keep placeholders in [BRACKETS], and elevate tone for the specified industry.',
       `Industry: ${template.industry}`,
       `Template name: ${template.name}`,
       `Category: ${template.category}`,
@@ -50,6 +72,7 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
       const preparedGoal = buildAgentGoal(goal, selectedTemplate)
       const data = await apiPost('/api/agent/plan-campaign', { goal: preparedGoal })
       setPlan(data)
+      setSegmentOverride(data?.segment || '')
       setAudienceCount(data.audience_count)
       setSegmentSummary(data.segment_breakdown || [])
       setEditing(false)
@@ -87,37 +110,106 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
 
   async function approveSchedule() {
     if (!plan) return
-    setPlan((prev) =>
-      prev
-        ? {
-            ...prev,
+    // Open modal to let user set/edit schedule instead of using defaults.
+    // We'll still create the campaign on save.
+    setScheduleMode('once')
+    setScheduleTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
+    setScheduleOnceAtLocal('')
+    setScheduleCronExpr('0 9 * * 1-5')
+    setScheduleModalOpen(true)
+  }
+
+  async function saveScheduleFromModal() {
+    if (!plan && !campaign) return
+    setScheduleSaving(true)
+    try {
+      setError(null)
+
+      if (!campaign) {
+        // Create scheduled campaign.
+        const payload = {
+          goal,
+          segment: (segmentOverride || plan?.segment || '').trim() || undefined,
+          action: 'schedule',
+          plan_preview: {
+            ...(plan || {}),
             subject_line: editorDraft.subject,
             email_body: editorDraft.body,
             sms_body: editorDraft.sms,
+          },
+        }
+
+        if (scheduleMode === 'once') {
+          const utcIso = _toUtcIsoFromLocalDatetimeInput(scheduleOnceAtLocal)
+          if (!utcIso) {
+            throw new Error('Please pick a valid date/time for the one-time schedule.')
           }
-        : prev,
-    )
-    setLoading(true)
-    try {
-      setError(null)
-      const created = await apiPost('/api/campaigns', {
-        goal,
-        action: 'schedule',
-        plan_preview: {
-          ...plan,
-          subject_line: editorDraft.subject,
-          email_body: editorDraft.body,
-          sms_body: editorDraft.sms,
-        },
-      })
-      setCampaign(created)
-      setEditing(false)
-      setPlan(null)
-      setSegmentSummary([])
+          payload.plan_preview = payload.plan_preview
+          payload.scheduled_at = utcIso
+        }
+
+        const created = await apiPost('/api/campaigns', payload)
+        let updated = created
+        // Apply schedule config via update (backend supports these fields now).
+        if (scheduleMode === 'once') {
+          const utcIso = _toUtcIsoFromLocalDatetimeInput(scheduleOnceAtLocal)
+          updated = await apiPut(`/api/campaigns/${created.id}`, {
+            status: 'Scheduled',
+            schedule_mode: 'once',
+            timezone: scheduleTimezone,
+            scheduled_at: utcIso,
+            cron_expr: null,
+            next_run_at: null,
+          })
+        } else {
+          updated = await apiPut(`/api/campaigns/${created.id}`, {
+            status: 'Scheduled',
+            schedule_mode: 'cron',
+            timezone: scheduleTimezone,
+            cron_expr: scheduleCronExpr,
+            scheduled_at: null,
+            next_run_at: null,
+          })
+        }
+
+        setCampaign(updated)
+        setEditing(false)
+        setPlan(null)
+        setSegmentSummary([])
+      } else {
+        // Update existing campaign schedule.
+        if (scheduleMode === 'once') {
+          const utcIso = _toUtcIsoFromLocalDatetimeInput(scheduleOnceAtLocal)
+          if (!utcIso) {
+            throw new Error('Please pick a valid date/time for the one-time schedule.')
+          }
+          const updated = await apiPut(`/api/campaigns/${campaign.id}`, {
+            status: 'Scheduled',
+            schedule_mode: 'once',
+            timezone: scheduleTimezone,
+            scheduled_at: utcIso,
+            cron_expr: null,
+            next_run_at: null,
+          })
+          setCampaign(updated)
+        } else {
+          const updated = await apiPut(`/api/campaigns/${campaign.id}`, {
+            status: 'Scheduled',
+            schedule_mode: 'cron',
+            timezone: scheduleTimezone,
+            cron_expr: scheduleCronExpr,
+            scheduled_at: null,
+            next_run_at: null,
+          })
+          setCampaign(updated)
+        }
+      }
+
+      setScheduleModalOpen(false)
     } catch (e) {
-      setError(String(e))
+      setError(String(e?.message || e))
     } finally {
-      setLoading(false)
+      setScheduleSaving(false)
     }
   }
 
@@ -177,7 +269,11 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
     setLoading(true)
     try {
       setError(null)
-      await apiPost(`/api/campaigns/${campaign.id}/send`, {})
+      const qs = new URLSearchParams({
+        send_email: channels.email ? 'true' : 'false',
+        send_sms: channels.sms ? 'true' : 'false',
+      }).toString()
+      await apiPost(`/api/campaigns/${campaign.id}/send?${qs}`, {})
       const refreshed = await apiGet(`/api/campaigns/${campaign.id}`)
       setCampaign(refreshed)
     } catch (e) {
@@ -228,7 +324,7 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
     if (plan)
       return {
         name: 'Draft (preview)',
-        segment: plan.segment,
+        segment: (segmentOverride || plan.segment),
         email_subject: plan.subject_line,
         email_body: plan.email_body,
         sms_body: plan.sms_body,
@@ -253,6 +349,32 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
     return null
   }, [campaign, plan, goal, selectedTemplate])
 
+  const availableSegments = useMemo(() => {
+    const fromPlan = (plan?.segment_breakdown || []).map((s) => s?.name).filter(Boolean)
+    const fromAudience = (segmentSummary || []).map((s) => s?.name).filter(Boolean)
+    const all = [...new Set([...(fromPlan || []), ...(fromAudience || []), plan?.segment, campaign?.segment].filter(Boolean))]
+    return all
+  }, [plan, campaign, segmentSummary])
+
+  useEffect(() => {
+    if (!scheduleModalOpen) return
+    if (!campaign) return
+    const mode = campaign.schedule_mode || (campaign.cron_expr ? 'cron' : 'once')
+    setScheduleMode(mode)
+    setScheduleTimezone(campaign.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
+    setScheduleCronExpr(campaign.cron_expr || '0 9 * * 1-5')
+    if (campaign.scheduled_at) {
+      try {
+        const dt = new Date(campaign.scheduled_at)
+        const pad = (n) => String(n).padStart(2, '0')
+        const local = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`
+        setScheduleOnceAtLocal(local)
+      } catch {
+        // ignore
+      }
+    }
+  }, [scheduleModalOpen, campaign])
+
   function startEditing() {
     if (!preview) return
     setEditorDraft(
@@ -274,10 +396,10 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
   useEffect(() => {
     const src = campaign
       ? {
-          subject: campaign.email_subject,
-          body: campaign.email_body,
-          sms: campaign.sms_body,
-        }
+            subject: campaign.email_subject,
+            body: campaign.email_body,
+            sms: campaign.sms_body,
+          }
       : plan
         ? {
             subject: plan.subject_line,
@@ -289,13 +411,196 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
   }, [campaign, plan])
 
   useEffect(() => {
+    if (campaign?.segment) {
+      setSegmentOverride(campaign.segment)
+    }
+  }, [campaign?.segment])
+
+  useEffect(() => {
     if (plan) {
       setSegmentSummary(plan.segment_breakdown || [])
     }
   }, [plan])
 
+  useEffect(() => {
+    let alive = true
+    async function loadContacts() {
+      try {
+        const data = await apiGet('/api/contacts')
+        if (!alive) return
+        setContactsIndex(Array.isArray(data) ? data : [])
+      } catch {
+        // ignore
+      }
+    }
+    loadContacts()
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!campaign?.id) {
+      setAudience(null)
+      return
+    }
+    let alive = true
+    async function loadAudience() {
+      try {
+        const data = await apiGet(`/api/campaigns/${campaign.id}/audience`)
+        if (!alive) return
+        setAudience(data)
+      } catch {
+        // ignore
+      }
+    }
+    loadAudience()
+    return () => {
+      alive = false
+    }
+  }, [campaign?.id])
+
+  const ScheduleModal = () => {
+    if (!scheduleModalOpen) return null
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.65)] px-4">
+        <div className="w-full max-w-2xl rounded-3xl border border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.92)] p-6 shadow-[0_30px_90px_rgba(0,0,0,0.55)]">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <div className="text-xs uppercase tracking-[0.28em] text-[rgba(233,240,245,0.55)]">Schedule</div>
+              <div className="mt-2 text-lg font-semibold text-white">Set send schedule (Email + SMS)</div>
+              <div className="mt-1 text-xs text-[rgba(233,240,245,0.55)]">
+                One-time sends use an exact date/time. Recurring uses a 5-field cron expression. (Persist-only for now.)
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setScheduleModalOpen(false)}
+              className="rounded-full border border-[rgba(233,240,245,0.18)] px-3 py-1 text-xs font-semibold text-[rgba(233,240,245,0.75)] transition hover:border-[rgba(0,200,5,0.35)] hover:text-white"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <div className="text-xs font-medium uppercase tracking-[0.22em] text-[rgba(233,240,245,0.5)]">Mode</div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {[
+                  { key: 'once', label: 'One-time' },
+                  { key: 'cron', label: 'Recurring (cron)' },
+                ].map((opt) => {
+                  const active = scheduleMode === opt.key
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setScheduleMode(opt.key)}
+                      className={`rounded-full border px-4 py-2 text-xs font-semibold transition ${
+                        active
+                          ? 'border-[rgba(0,200,5,0.45)] bg-[rgba(0,200,5,0.16)] text-white'
+                          : 'border-[rgba(233,240,245,0.18)] text-[rgba(233,240,245,0.7)] hover:border-[rgba(0,200,5,0.35)] hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium uppercase tracking-[0.22em] text-[rgba(233,240,245,0.5)]">Timezone</div>
+              <input
+                className="mt-2 w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white placeholder:text-[rgba(233,240,245,0.35)] focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
+                value={scheduleTimezone}
+                onChange={(e) => setScheduleTimezone(e.target.value)}
+                placeholder="America/Los_Angeles"
+              />
+              <div className="mt-1 text-[11px] text-[rgba(233,240,245,0.55)]">Use an IANA name (e.g. America/Los_Angeles). Stored for display.</div>
+            </div>
+          </div>
+
+          {scheduleMode === 'once' ? (
+            <div className="mt-4">
+              <div className="text-xs font-medium uppercase tracking-[0.22em] text-[rgba(233,240,245,0.5)]">Send at</div>
+              <input
+                type="datetime-local"
+                className="mt-2 w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
+                value={scheduleOnceAtLocal}
+                onChange={(e) => setScheduleOnceAtLocal(e.target.value)}
+              />
+              <div className="mt-1 text-[11px] text-[rgba(233,240,245,0.55)]">We’ll store this as UTC.</div>
+            </div>
+          ) : (
+            <div className="mt-4">
+              <div className="text-xs font-medium uppercase tracking-[0.22em] text-[rgba(233,240,245,0.5)]">Cron expression</div>
+              <input
+                className="mt-2 w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 font-mono text-sm text-white placeholder:text-[rgba(233,240,245,0.35)] focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
+                value={scheduleCronExpr}
+                onChange={(e) => setScheduleCronExpr(e.target.value)}
+                placeholder="0 9 * * 1-5"
+              />
+              <div className="mt-1 text-[11px] text-[rgba(233,240,245,0.55)]">5 fields: minute hour day-of-month month day-of-week</div>
+            </div>
+          )}
+
+          <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={() => setScheduleModalOpen(false)}
+              className="rounded-full border border-[rgba(233,240,245,0.18)] px-4 py-2 text-sm text-[rgba(233,240,245,0.75)] transition hover:border-[rgba(0,200,5,0.35)] hover:text-white"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={scheduleSaving}
+              onClick={() => saveScheduleFromModal()}
+              className="pill-button bg-[linear-gradient(120deg,#21f375,#00c805)] px-5 py-2 text-sm disabled:opacity-40"
+            >
+              {scheduleSaving ? 'Saving…' : 'Save schedule'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  async function audienceInclude(contactId) {
+    if (!campaign?.id) return
+    const updated = await apiPost(`/api/campaigns/${campaign.id}/audience/include`, { contact_id: contactId })
+    setAudience(updated)
+  }
+
+  async function audienceExclude(contactId) {
+    if (!campaign?.id) return
+    const updated = await apiPost(`/api/campaigns/${campaign.id}/audience/exclude`, { contact_id: contactId })
+    setAudience(updated)
+  }
+
+  async function audienceClear() {
+    if (!campaign?.id) return
+    const updated = await apiPost(`/api/campaigns/${campaign.id}/audience/clear`, {})
+    setAudience(updated)
+  }
+
+  const audienceMatches = useMemo(() => {
+    const q = (audienceQuery || '').trim().toLowerCase()
+    if (!q) return []
+    const currentIds = new Set((audience?.audience || []).map((c) => c.id))
+    return contactsIndex
+      .filter((c) => {
+        const hay = `${c.name || ''} ${c.email || ''} ${c.phone || ''}`.toLowerCase()
+        return hay.includes(q)
+      })
+      .slice(0, 8)
+      .map((c) => ({ ...c, inAudience: currentIds.has(c.id) }))
+  }, [audienceQuery, contactsIndex, audience])
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <ScheduleModal />
       <div className="space-y-6">
         <div className="glass-panel rounded-3xl p-6">
           <div className="flex items-start justify-between">
@@ -312,6 +617,56 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
             className="mt-4 h-32 w-full rounded-2xl border border-[rgba(0,200,5,0.15)] bg-[rgba(12,24,38,0.9)] px-4 py-3 text-sm text-[rgba(233,240,245,0.85)] placeholder:text-[rgba(233,240,245,0.4)] focus:border-[rgba(0,200,5,0.45)] focus:outline-none"
             placeholder="e.g. Re-engage SaaS customers who haven't opened emails in 30 days with a discount offer"
           />
+          <div className="mt-4 rounded-2xl border border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.55)] px-4 py-3">
+            <div className="text-xs font-semibold uppercase tracking-[0.22em] text-[rgba(233,240,245,0.58)]">Send via</div>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {[
+                { key: 'email', label: 'Email' },
+                { key: 'sms', label: 'SMS' },
+              ].map((it) => {
+                const enabled = channels[it.key]
+                return (
+                  <button
+                    key={it.key}
+                    type="button"
+                    onClick={() => setChannels((prev) => ({ ...prev, [it.key]: !prev[it.key] }))}
+                    className={`rounded-full border px-4 py-2 text-xs font-semibold transition ${
+                      enabled
+                        ? 'border-[rgba(0,200,5,0.45)] bg-[rgba(0,200,5,0.16)] text-white'
+                        : 'border-[rgba(233,240,245,0.18)] text-[rgba(233,240,245,0.7)] hover:border-[rgba(0,200,5,0.35)] hover:text-white'
+                    }`}
+                  >
+                    {enabled ? '✅' : '⬜'} {it.label}
+                  </button>
+                )
+              })}
+            </div>
+            {channels.sms ? (
+              <div className="mt-4">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-semibold uppercase tracking-[0.22em] text-[rgba(233,240,245,0.58)]">SMS Preview</div>
+                  {(() => {
+                    const text = (editing ? editorDraft.sms : preview?.sms_body) || ''
+                    const count = text.length
+                    const tone = count > 160 ? 'text-[#ff6b7d]' : count >= 155 ? 'text-[#f6c177]' : 'text-[var(--lp-accent)]'
+                    const label = count > 160 ? '❌' : '✅'
+                    return (
+                      <div className={`text-xs font-semibold ${tone}`}>
+                        {count}/160 chars {label}
+                        {count > 160 ? <span className="ml-2 text-[11px] font-medium text-[#ff6b7d]">(splits into 2 SMS)</span> : null}
+                        {count >= 155 && count <= 160 ? (
+                          <span className="ml-2 text-[11px] font-medium text-[#f6c177]">(near limit)</span>
+                        ) : null}
+                      </div>
+                    )
+                  })()}
+                </div>
+                <div className="mt-2 rounded-2xl border border-[rgba(255,255,255,0.05)] bg-[rgba(12,24,38,0.6)] p-4 text-sm text-[rgba(233,240,245,0.86)] whitespace-pre-wrap">
+                  {((editing ? editorDraft.sms : preview?.sms_body) || '').trim() || '—'}
+                </div>
+              </div>
+            ) : null}
+          </div>
           <div className="mt-5 flex flex-wrap items-center gap-3">
             <button
               disabled={!canPreview || loading}
@@ -326,6 +681,15 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
               className="rounded-full border border-[rgba(233,240,245,0.18)] px-4 py-2 text-sm text-[rgba(233,240,245,0.75)] transition hover:border-[rgba(0,200,5,0.35)] hover:text-white disabled:opacity-40"
             >
               Approve &amp; Schedule
+            </button>
+            <button
+              disabled={!campaign || loading}
+              onClick={() => {
+                setScheduleModalOpen(true)
+              }}
+              className="rounded-full border border-[rgba(233,240,245,0.18)] px-4 py-2 text-sm text-[rgba(233,240,245,0.75)] transition hover:border-[rgba(0,200,5,0.35)] hover:text-white disabled:opacity-40"
+            >
+              Edit Schedule
             </button>
             <button
               disabled={!campaign || campaign?.status === 'Sent' || loading}
@@ -389,6 +753,41 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
               Audience count (segment match): {audienceCount}
             </div>
           ) : null}
+
+          {(plan || campaign) && availableSegments.length > 0 ? (
+            <div className="mt-4 rounded-2xl border border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.55)] px-4 py-3">
+              <div className="text-xs font-semibold uppercase tracking-[0.22em] text-[rgba(233,240,245,0.58)]">Segment</div>
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <select
+                  className="rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-3 py-2 text-sm text-white focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
+                  value={(campaign?.segment || segmentOverride || plan?.segment || '').trim()}
+                  onChange={async (e) => {
+                    const next = e.target.value
+                    setSegmentOverride(next)
+                    if (campaign?.id) {
+                      try {
+                        const updated = await apiPut(`/api/campaigns/${campaign.id}`, { segment: next })
+                        setCampaign(updated)
+                        const aud = await apiGet(`/api/campaigns/${campaign.id}/audience`)
+                        setAudience(aud)
+                      } catch (err) {
+                        setError(String(err))
+                      }
+                    }
+                  }}
+                >
+                  {availableSegments.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+                <div className="text-[11px] text-[rgba(233,240,245,0.55)]">
+                  Overrides the agent-picked segment (targeting) for Email + SMS.
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         {preview ? (
@@ -398,6 +797,33 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
                 <div className="text-xs uppercase tracking-[0.28em] text-[rgba(233,240,245,0.55)]">Preview</div>
                 <div className="mt-2 text-lg font-semibold text-white">{preview.name}</div>
                 <div className="mt-1 text-xs text-[rgba(233,240,245,0.55)]">Status: {preview.status}</div>
+                <div className="mt-2 text-xs text-[rgba(233,240,245,0.6)]">
+                  {(() => {
+                    const mode = preview?.schedule_mode || (preview?.cron_expr ? 'cron' : 'once')
+                    const tz = preview?.timezone || 'UTC'
+                    if (mode === 'cron') {
+                      return (
+                        <span>
+                          Cron: <span className="font-mono font-semibold text-white">{preview?.cron_expr || '—'}</span>
+                          <span className="mx-2 text-[rgba(233,240,245,0.35)]">•</span>
+                          Timezone: <span className="font-semibold text-white">{tz}</span>
+                        </span>
+                      )
+                    }
+                    const when = preview?.scheduled_at
+                      ? new Date(preview.scheduled_at).toLocaleString()
+                      : preview?.scheduled_at === null
+                        ? '—'
+                        : '—'
+                    return (
+                      <span>
+                        Scheduled: <span className="font-semibold text-white">{when}</span>
+                        <span className="mx-2 text-[rgba(233,240,245,0.35)]">•</span>
+                        Timezone: <span className="font-semibold text-white">{tz}</span>
+                      </span>
+                    )
+                  })()}
+                </div>
               </div>
               <div className="rounded-full border border-[rgba(0,200,5,0.25)] bg-[rgba(0,200,5,0.12)] px-3 py-1 text-xs font-medium text-[var(--lp-accent)]">
                 Segment · {preview.segment}
@@ -525,6 +951,90 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
                 )}
               </div>
             </div>
+
+            {campaign ? (
+              <div className="mt-6 rounded-2xl border border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.55)] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-[0.22em] text-[rgba(233,240,245,0.58)]">
+                      Audience Override
+                    </div>
+                    <div className="mt-1 text-xs text-[rgba(233,240,245,0.65)]">
+                      Default is segment <span className="font-semibold text-white">{campaign.segment}</span>. You can include/exclude specific contacts for this campaign only.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => audienceClear()}
+                    className="rounded-full border border-[rgba(233,240,245,0.18)] px-3 py-2 text-xs font-semibold text-[rgba(233,240,245,0.75)] hover:border-[rgba(0,200,5,0.35)] hover:text-white"
+                  >
+                    Clear overrides
+                  </button>
+                </div>
+
+                <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-4">
+                  <div className="rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.6)] px-4 py-3">
+                    <div className="text-[11px] uppercase tracking-[0.2em] text-[rgba(233,240,245,0.6)]">Segment</div>
+                    <div className="mt-1 text-lg font-semibold text-white">{audience?.summary?.segment_count ?? '—'}</div>
+                  </div>
+                  <div className="rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.6)] px-4 py-3">
+                    <div className="text-[11px] uppercase tracking-[0.2em] text-[rgba(233,240,245,0.6)]">Included</div>
+                    <div className="mt-1 text-lg font-semibold text-white">{audience?.summary?.included_count ?? '—'}</div>
+                  </div>
+                  <div className="rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.6)] px-4 py-3">
+                    <div className="text-[11px] uppercase tracking-[0.2em] text-[rgba(233,240,245,0.6)]">Excluded</div>
+                    <div className="mt-1 text-lg font-semibold text-white">{audience?.summary?.excluded_count ?? '—'}</div>
+                  </div>
+                  <div className="rounded-xl border border-[rgba(0,200,5,0.25)] bg-[rgba(0,200,5,0.12)] px-4 py-3">
+                    <div className="text-[11px] uppercase tracking-[0.2em] text-[rgba(233,240,245,0.7)]">Final</div>
+                    <div className="mt-1 text-lg font-semibold text-[var(--lp-accent)]">{audience?.summary?.final_count ?? '—'}</div>
+                  </div>
+                </div>
+
+                <div className="mt-4">
+                  <div className="text-xs font-semibold uppercase tracking-[0.22em] text-[rgba(233,240,245,0.58)]">Add / remove contacts</div>
+                  <input
+                    value={audienceQuery}
+                    onChange={(e) => setAudienceQuery(e.target.value)}
+                    placeholder="Search contacts by name, email, or phone"
+                    className="mt-2 w-full rounded-xl border border-[rgba(0,200,5,0.15)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white placeholder:text-[rgba(233,240,245,0.35)] focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
+                  />
+                  {audienceMatches.length > 0 ? (
+                    <div className="mt-2 space-y-2">
+                      {audienceMatches.map((c) => (
+                        <div
+                          key={c.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.6)] px-4 py-3"
+                        >
+                          <div>
+                            <div className="text-sm font-semibold text-white">{c.name}</div>
+                            <div className="mt-1 text-[11px] text-[rgba(233,240,245,0.65)]">
+                              {c.email} {c.phone ? `· ${c.phone}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => audienceInclude(c.id)}
+                              className="rounded-full border border-[rgba(0,200,5,0.35)] bg-[rgba(0,200,5,0.12)] px-3 py-2 text-xs font-semibold text-[var(--lp-accent)]"
+                            >
+                              Include
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => audienceExclude(c.id)}
+                              className="rounded-full border border-[rgba(255,107,125,0.35)] bg-[rgba(255,107,125,0.12)] px-3 py-2 text-xs font-semibold text-[#ff6b7d]"
+                            >
+                              Exclude
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : null}
 

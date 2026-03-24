@@ -5,6 +5,7 @@ const CampaignBuilder = lazy(() => import('./components/CampaignBuilder'))
 const ContactList = lazy(() => import('./components/ContactList'))
 const Analytics = lazy(() => import('./components/Analytics'))
 const Templates = lazy(() => import('./components/Templates'))
+const SmsLogs = lazy(() => import('./components/SmsLogs'))
 
 function App() {
   const [active, setActive] = useState('campaigns')
@@ -22,7 +23,7 @@ function App() {
       <div className="flex-1 overflow-auto px-4 pb-12 pt-6 sm:px-6 lg:px-12">
         <div className="mb-6 flex items-center justify-between rounded-2xl border border-[rgba(0,200,5,0.35)] bg-black px-4 py-3 text-xs text-white shadow-[0_24px_48px_rgba(0,0,0,0.5)] lg:hidden">
           <div>
-            <div className="text-[0.65rem] uppercase tracking-[0.3em] text-[rgba(255,255,255,0.6)]">LaunchPad</div>
+          <div className="text-[0.65rem] uppercase tracking-[0.3em] text-[rgba(255,255,255,0.6)]">Agentic</div>
             <div className="mt-1 text-base font-semibold text-white">Marketing Command</div>
           </div>
           <div className="inline-flex rounded-full border border-[rgba(0,200,5,0.4)] bg-[rgba(0,0,0,0.6)]">
@@ -55,8 +56,9 @@ function App() {
             ) : null}
             {active === 'templates' ? <Templates onUseTemplate={handleUseTemplate} /> : null}
             {active === 'contacts' ? <ContactList /> : null}
-            {active === 'analytics' ? <Analytics /> : null}
-          </Suspense>
+             {active === 'analytics' ? <Analytics /> : null}
+             {active === 'sms_logs' ? <SmsLogs /> : null}
+           </Suspense>
         </div>
       </div>
     </div>

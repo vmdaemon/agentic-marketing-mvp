@@ -1,4 +1,4 @@
-## Agentic Marketing — Agentic Email & SMS MVP (2026)
+## Agentic Marketing Campaigner — Agentic Email & SMS MVP (2026)
 
 An enterprise-grade marketing operations sandbox: agent-assisted campaign generation, behavior-based segmentation, rich campaign templates, and realistic analytics — all seeded so the product demos like a live production instance.
 
@@ -8,6 +8,7 @@ An enterprise-grade marketing operations sandbox: agent-assisted campaign genera
 - **Database:** SQLite (`backend/app.db`)
 - **Frontend:** React + Tailwind (Vite dev server on port `3000`)
 - **Email sink:** Mailpit (SMTP `:1025`, UI `:8025`)
+- **SMS:** 3-tier provider (Textbelt / Twilio / Mock)
 
 ---
 
@@ -75,7 +76,7 @@ Dynamic segment tags are appended automatically (`champions`, `engaged`, `at_ris
 
 ## Template library (frontend only)
 
-LaunchPad includes **26** Salesforce-level campaign blueprints across seven industries. Templates live entirely in the frontend so designers can iterate without touching the backend.
+Agentic Marketing Campaigner includes **26** Salesforce-level campaign blueprints across seven industries. Templates live entirely in the frontend so designers can iterate without touching the backend.
 
 - Source file: `frontend/src/data/templates.js`
 - Export: default array `templates` (no backend migrations required)
@@ -190,10 +191,14 @@ The Contacts tab now mirrors an enterprise CRM experience:
 
 ## Defaults & configuration
 
-- **Company name:** `LaunchPad Marketing`
-- **Default sender:** `noreply@launchpadmarketing.ai` (mock only)
+- **Company name:** `Agentic Marketing Campaigner`
+- **Default sender:** `noreply@agenticmarketingcampaigner.ai` (mock only)
 - **Timezone:** UTC (consistent scheduling)
 - **CORS/Auth:** open (MVP simplicity)
+- **SMS providers:**
+  - Tier 1: Textbelt (free key `textbelt`, 1 real SMS/day)
+  - Tier 2: Twilio (configure credentials)
+  - Tier 3: Mock (always works; logs to DB)
 - **Ollama timeout:** `OLLAMA_TIMEOUT_SECONDS` (default **180**)
 - **Fallback plan:** if Ollama is unreachable, the agent returns a deterministic mock plan so the UI never stalls.
 
@@ -206,6 +211,77 @@ Node/Vite: `setup.sh` prepends `~/.nvm/versions/node/v22.12.0/bin` to the PATH s
 - Authentication/multi-tenant isolation is not implemented.
 - Contact tags remain a comma-separated string (acceptable for demos, slated for normalization later).
 - Rich email HTML is rendered via `dangerouslySetInnerHTML`; sanitize before shipping to production.
+
+---
+
+## Backend smoke test
+
+If the backend is running locally (default `http://127.0.0.1:8000`), you can run a quick endpoint smoke test:
+
+```bash
+BASE=http://127.0.0.1:8000 ./scripts/backend_smoke.sh
+```
+
+This script hits the core API routes (health, contacts CRUD, agent, campaigns CRUD, audience, analytics, SMS logs, Twilio webhook endpoints) and prints `SMOKE OK` on success.
+
+---
+
+## SMS sending (real + mock)
+
+### Setup
+
+1. Copy environment template:
+
+```bash
+cd /Users/vamadha/launchpad-marketing-mvp
+cp .env.example .env
+```
+
+2. Set your real phone number:
+
+```env
+LP_SMS_TEST_PHONE=+1YOURNUMBERHERE
+```
+
+3. For a first real SMS (Textbelt):
+
+```env
+LP_SMS_PROVIDER=textbelt
+LP_SMS_MODE=test
+LP_TEXTBELT_KEY=textbelt
+```
+
+Notes:
+- `LP_TEXTBELT_KEY=textbelt_test` enables unlimited *test mode* (no real delivery).
+- By default, bulk sends fall back to mock when no real provider is configured.
+
+### Twilio upgrade path
+
+Fill:
+
+```env
+LP_SMS_PROVIDER=twilio
+LP_SMS_MODE=real
+LP_TWILIO_ACCOUNT_SID=
+LP_TWILIO_AUTH_TOKEN=
+LP_TWILIO_FROM_NUMBER=
+```
+
+Optional (webhook validation token override):
+
+```env
+LP_TWILIO_WEBHOOK_AUTH_TOKEN=
+```
+
+Webhook endpoints:
+- `POST /api/sms/twilio/inbound` (STOP/START/HELP)
+- `POST /api/sms/twilio/status` (delivery receipts)
+
+### SMS logs
+
+New endpoint + UI:
+- `GET /api/sms/logs?status=delivered&provider=twilio`
+- Sidebar → **SMS Logs**
 
 ---
 
@@ -228,7 +304,7 @@ Environment variables (optional) let you point at a different SMTP server:
 | `LP_SMTP_USERNAME` | _(blank)_ | Username for authenticated SMTP |
 | `LP_SMTP_PASSWORD` | _(blank)_ | Password for authenticated SMTP |
 | `LP_SMTP_USE_TLS` | `False` | Set to `True` to `STARTTLS` |
-| `LP_MAIL_FROM_ADDRESS` | `noreply@launchpadmarketing.ai` | From address used for emails |
-| `LP_MAIL_FROM_NAME` | `LaunchPad Marketing` | Friendly “From” name |
+| `LP_MAIL_FROM_ADDRESS` | `noreply@agenticmarketingcampaigner.ai` | From address used for emails |
+| `LP_MAIL_FROM_NAME` | `Agentic Marketing Campaigner` | Friendly “From” name |
 
 Adjust these in your shell or `.env` before running the backend to target a different SMTP/Mailpit instance.
