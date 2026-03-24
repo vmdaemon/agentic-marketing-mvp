@@ -6,6 +6,10 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-03-24
+### Added
+- Global email unsubscribe flow: signed token, `/api/unsubscribe`, contact-level opt-out, unsubscribe footer link.
+
 ## [0.2.0] - 2026-03-24
 ### Added
 - PostgreSQL support via `DATABASE_URL`.
