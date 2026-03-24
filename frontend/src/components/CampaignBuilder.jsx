@@ -608,7 +608,9 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
               <div className="text-xs uppercase tracking-[0.3em] text-[rgba(233,240,245,0.55)]">Strategy Console</div>
               <div className="mt-2 text-xl font-semibold text-white">New Campaign Blueprint</div>
             </div>
-            <div className="rounded-full border border-[rgba(255,255,255,0.08)] px-3 py-1 text-[11px] text-[rgba(233,240,245,0.65)]">Agent v1.0</div>
+              <div className="rounded-full border border-[rgba(255,255,255,0.08)] px-3 py-1 text-[11px] text-[rgba(233,240,245,0.65)]">
+                Agent v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0'}
+              </div>
           </div>
           <div className="mt-3 text-sm text-[rgba(233,240,245,0.68)]">Describe your campaign goal in plain English.</div>
           <textarea
