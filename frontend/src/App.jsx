@@ -11,6 +11,8 @@ function App() {
   const [active, setActive] = useState('campaigns')
   const [incomingTemplate, setIncomingTemplate] = useState(null)
 
+  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0'
+
   function handleUseTemplate(template) {
     if (!template) return
     setIncomingTemplate({ template, appliedAt: Date.now() })
@@ -23,8 +25,9 @@ function App() {
       <div className="flex-1 overflow-auto px-4 pb-12 pt-6 sm:px-6 lg:px-12">
         <div className="mb-6 flex items-center justify-between rounded-2xl border border-[rgba(0,200,5,0.35)] bg-black px-4 py-3 text-xs text-white shadow-[0_24px_48px_rgba(0,0,0,0.5)] lg:hidden">
           <div>
-          <div className="text-[0.65rem] uppercase tracking-[0.3em] text-[rgba(255,255,255,0.6)]">Agentic</div>
+            <div className="text-[0.65rem] uppercase tracking-[0.3em] text-[rgba(255,255,255,0.6)]">Agentic</div>
             <div className="mt-1 text-base font-semibold text-white">Marketing Command</div>
+            <div className="mt-1 text-[11px] text-[rgba(255,255,255,0.55)]">v{appVersion}</div>
           </div>
           <div className="inline-flex rounded-full border border-[rgba(0,200,5,0.4)] bg-[rgba(0,0,0,0.6)]">
             {['campaigns', 'templates', 'contacts', 'analytics'].map((key) => (

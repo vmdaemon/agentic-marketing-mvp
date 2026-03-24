@@ -226,6 +226,33 @@ This script hits the core API routes (health, contacts CRUD, agent, campaigns CR
 
 ---
 
+## Versioning & releases
+
+This repo follows **Semantic Versioning**: `MAJOR.MINOR.PATCH`.
+
+- Canonical release identifiers are **git tags**: `vX.Y.Z`
+- The canonical in-repo version is stored in the root **`VERSION`** file.
+
+### Release steps
+
+1) Update `VERSION` and `CHANGELOG.md`
+
+2) Commit:
+
+```bash
+git add VERSION CHANGELOG.md
+git commit -m "chore(release): v$(cat VERSION)"
+```
+
+3) Tag and push:
+
+```bash
+git tag v$(cat VERSION)
+git push origin main --tags
+```
+
+---
+
 ## SMS sending (real + mock)
 
 ### Setup

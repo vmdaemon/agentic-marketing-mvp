@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import FastAPI
+from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
@@ -11,7 +12,15 @@ from routes.contacts import router as contacts_router
 from routes.sms import router as sms_router
 
 
-app = FastAPI(title="Agentic Marketing Campaigner", version="0.1.0")
+def _read_version() -> str:
+    try:
+        version_path = Path(__file__).resolve().parents[1] / "VERSION"
+        return version_path.read_text(encoding="utf-8").strip() or "0.0.0"
+    except Exception:
+        return "0.0.0"
+
+
+app = FastAPI(title="Agentic Marketing Campaigner", version=_read_version())
 
 
 @app.on_event("startup")
