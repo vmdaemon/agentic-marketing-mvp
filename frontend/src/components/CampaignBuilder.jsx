@@ -26,16 +26,36 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
   const [scheduleTimezone, setScheduleTimezone] = useState(
     Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
   )
-  const [scheduleOnceAtLocal, setScheduleOnceAtLocal] = useState('')
+  const [scheduleOnceDate, setScheduleOnceDate] = useState('') // YYYY-MM-DD
+  const [scheduleOnceTime, setScheduleOnceTime] = useState('') // HH:MM
   const [scheduleCronExpr, setScheduleCronExpr] = useState('0 9 * * 1-5')
   const [scheduleSaving, setScheduleSaving] = useState(false)
 
-  function _toUtcIsoFromLocalDatetimeInput(localValue) {
-    if (!localValue) return null
-    // localValue is like "2026-03-23T18:30" in the user's local timezone.
+  function _toUtcIsoFromLocalDateTimeParts(datePart, timePart) {
+    if (!datePart || !timePart) return null
+    const localValue = `${datePart}T${timePart}`
     const dt = new Date(localValue)
     if (Number.isNaN(dt.getTime())) return null
     return dt.toISOString()
+  }
+
+  const TIME_STEP_MINUTES = 15
+  const timeOptions = useMemo(() => {
+    const opts = []
+    for (let h = 0; h < 24; h += 1) {
+      for (let m = 0; m < 60; m += TIME_STEP_MINUTES) {
+        const hh = String(h).padStart(2, '0')
+        const mm = String(m).padStart(2, '0')
+        opts.push(`${hh}:${mm}`)
+      }
+    }
+    return opts
+  }, [])
+
+  function _isPastLocal(datePart, timePart) {
+    const utcIso = _toUtcIsoFromLocalDateTimeParts(datePart, timePart)
+    if (!utcIso) return false
+    return new Date(utcIso).getTime() < Date.now()
   }
 
   const canPreview = goal.trim().length > 10
@@ -114,7 +134,8 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
     // We'll still create the campaign on save.
     setScheduleMode('once')
     setScheduleTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
-    setScheduleOnceAtLocal('')
+    setScheduleOnceDate('')
+    setScheduleOnceTime('')
     setScheduleCronExpr('0 9 * * 1-5')
     setScheduleModalOpen(true)
   }
@@ -140,9 +161,12 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
         }
 
         if (scheduleMode === 'once') {
-          const utcIso = _toUtcIsoFromLocalDatetimeInput(scheduleOnceAtLocal)
+          const utcIso = _toUtcIsoFromLocalDateTimeParts(scheduleOnceDate, scheduleOnceTime)
           if (!utcIso) {
             throw new Error('Please pick a valid date/time for the one-time schedule.')
+          }
+          if (_isPastLocal(scheduleOnceDate, scheduleOnceTime)) {
+            throw new Error('Schedule time must be in the future.')
           }
           payload.plan_preview = payload.plan_preview
           payload.scheduled_at = utcIso
@@ -152,7 +176,10 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
         let updated = created
         // Apply schedule config via update (backend supports these fields now).
         if (scheduleMode === 'once') {
-          const utcIso = _toUtcIsoFromLocalDatetimeInput(scheduleOnceAtLocal)
+          const utcIso = _toUtcIsoFromLocalDateTimeParts(scheduleOnceDate, scheduleOnceTime)
+          if (_isPastLocal(scheduleOnceDate, scheduleOnceTime)) {
+            throw new Error('Schedule time must be in the future.')
+          }
           updated = await apiPut(`/api/campaigns/${created.id}`, {
             status: 'Scheduled',
             schedule_mode: 'once',
@@ -179,9 +206,12 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
       } else {
         // Update existing campaign schedule.
         if (scheduleMode === 'once') {
-          const utcIso = _toUtcIsoFromLocalDatetimeInput(scheduleOnceAtLocal)
+          const utcIso = _toUtcIsoFromLocalDateTimeParts(scheduleOnceDate, scheduleOnceTime)
           if (!utcIso) {
             throw new Error('Please pick a valid date/time for the one-time schedule.')
+          }
+          if (_isPastLocal(scheduleOnceDate, scheduleOnceTime)) {
+            throw new Error('Schedule time must be in the future.')
           }
           const updated = await apiPut(`/api/campaigns/${campaign.id}`, {
             status: 'Scheduled',
@@ -367,8 +397,10 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
       try {
         const dt = new Date(campaign.scheduled_at)
         const pad = (n) => String(n).padStart(2, '0')
-        const local = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`
-        setScheduleOnceAtLocal(local)
+        setScheduleOnceDate(
+          `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`,
+        )
+        setScheduleOnceTime(`${pad(dt.getHours())}:${pad(dt.getMinutes())}`)
       } catch {
         // ignore
       }
@@ -524,12 +556,34 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
           {scheduleMode === 'once' ? (
             <div className="mt-4">
               <div className="text-xs font-medium uppercase tracking-[0.22em] text-[rgba(233,240,245,0.5)]">Send at</div>
-              <input
-                type="datetime-local"
-                className="mt-2 w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
-                value={scheduleOnceAtLocal}
-                onChange={(e) => setScheduleOnceAtLocal(e.target.value)}
-              />
+              <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
+                <input
+                  type="date"
+                  className="w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
+                  value={scheduleOnceDate}
+                  onChange={(e) => {
+                    setScheduleOnceDate(e.target.value)
+                  }}
+                />
+                <select
+                  className="w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
+                  value={scheduleOnceTime}
+                  onChange={(e) => setScheduleOnceTime(e.target.value)}
+                >
+                  <option value="" disabled>
+                    Select time
+                  </option>
+                  {timeOptions.map((t) => (
+                    <option
+                      key={t}
+                      value={t}
+                      disabled={scheduleOnceDate ? _isPastLocal(scheduleOnceDate, t) : false}
+                    >
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="mt-1 text-[11px] text-[rgba(233,240,245,0.55)]">We’ll store this as UTC.</div>
             </div>
           ) : (
