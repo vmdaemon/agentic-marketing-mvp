@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from pathlib import Path
+
+from db import init_engine
+from seed_postgres import should_seed_from_env, seed_if_empty
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
@@ -21,6 +24,14 @@ def _read_version() -> str:
 
 
 app = FastAPI(title="Agentic Marketing Campaigner", version=_read_version())
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    # Ensure engine is initialized early.
+    init_engine()
+    if should_seed_from_env():
+        seed_if_empty()
 
 
 @app.on_event("startup")

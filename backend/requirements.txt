@@ -1,6 +1,8 @@
 fastapi==0.115.8
 uvicorn[standard]==0.34.0
 SQLAlchemy==2.0.38
+alembic==1.15.1
+psycopg[binary]==3.2.6
 pydantic==2.10.6
 pydantic-settings==2.8.0
 python-dateutil==2.9.0.post0

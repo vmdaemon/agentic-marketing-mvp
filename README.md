@@ -5,7 +5,7 @@ An enterprise-grade marketing operations sandbox: agent-assisted campaign genera
 ### Tech stack
 - **Backend:** Python + FastAPI (port `8000`)
 - **LLM:** Ollama at `http://localhost:11434` (default model `llama3`, fallback `mistral`)
-- **Database:** SQLite (`backend/app.db`)
+- **Database:** PostgreSQL (via `DATABASE_URL`)
 - **Frontend:** React + Tailwind (Vite dev server on port `3000`)
 - **Email sink:** Mailpit (SMTP `:1025`, UI `:8025`)
 - **SMS:** 3-tier provider (Textbelt / Twilio / Mock)
@@ -16,15 +16,27 @@ An enterprise-grade marketing operations sandbox: agent-assisted campaign genera
 
 ```bash
 cd /Users/vamadha/agentic-marketing-mvp
-bash setup.sh
+
+# 1) Start Postgres and create a DB (example for local brew install)
+createdb agentic_marketing || true
+
+# 2) Point the backend to Postgres
+export DATABASE_URL="postgresql+psycopg://localhost:5432/agentic_marketing"
+
+# 3) Run migrations
+cd backend
+source .venv/bin/activate
+alembic upgrade head
+
+# 4) (Optional) migrate existing demo data from SQLite -> Postgres
+python migrate_sqlite_to_postgres.py
+
+# 5) Start backend and frontend
+uvicorn main:app --reload --port 8000
+cd ../frontend && npm run dev
 ```
 
-`setup.sh` will:
-1. Create a virtualenv and install backend requirements.
-2. Rebuild the SQLite database and seed it with production-grade demo data.
-3. Launch Mailpit automatically if a `mailpit` binary is on the PATH (logs → `mailpit.log`).
-4. Install frontend dependencies.
-5. Start FastAPI (`localhost:8000`) and Vite (`localhost:3000`).
+`setup.sh` is intended for local convenience, but database setup is now Postgres-first.
 
 Manual URLs to bookmark:
 - Frontend UI — http://localhost:3000
@@ -35,7 +47,11 @@ Manual URLs to bookmark:
 
 ## Production-grade seed dataset
 
-`backend/database.py` tears down and rebuilds demo data every time `init_db()` runs. The seeder wipes existing tables, ensuring deterministic demos. If future code paths ever start with an unexpectedly small dataset, `init_db()` is safe to call again.
+Seed data should not be destructive by default. For Postgres, use migrations + explicit seeding/migration scripts.
+
+- Migrations: `alembic upgrade head`
+- One-time SQLite -> Postgres migration: `python backend/migrate_sqlite_to_postgres.py`
+- Optional demo seeding hook: set `DEMO_SEED=1` (append-only, only when tables are empty)
 
 What ships out of the box:
 
