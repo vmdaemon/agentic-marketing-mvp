@@ -1,140 +1,200 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 
-from database import get_conn
+from auth import _set_user_id_ctx
+from db import session_scope
 from models import ContactCreate, ContactOut, ContactUpdate
-from segmentation import update_contact_engagement
+from orm import Contact
+from audit import AuditEvent, write_audit_log
+from fastapi import Request
 
 
-router = APIRouter(prefix="/api/contacts", tags=["contacts"])
+router = APIRouter(
+    prefix="/api/contacts",
+    tags=["contacts"],
+    dependencies=[Depends(_set_user_id_ctx)],
+)
 
 
-def _row_to_contact(row) -> ContactOut:
-    tags = [t for t in (row["tags"] or "").split(",") if t]
-    last_opened = (
-        datetime.fromisoformat(row["last_opened_at"]) if row["last_opened_at"] else None
-    )
-    last_clicked = (
-        datetime.fromisoformat(row["last_clicked_at"]) if row["last_clicked_at"] else None
-    )
-    return ContactOut(
-        id=row["id"],
-        name=row["name"],
-        email=row["email"],
-        phone=row["phone"],
-        tags=tags,
-        company=row["company"],
-        industry=row["industry"],
-        created_at=datetime.fromisoformat(row["created_at"]),
-        last_opened_at=last_opened,
-        last_clicked_at=last_clicked,
-        total_campaigns_received=row["total_campaigns_received"],
-        engagement_score=row["engagement_score"],
-    )
+def _split_tags(raw: str) -> list[str]:
+    return [t for t in (raw or "").split(",") if t]
 
 
 @router.get("", response_model=list[ContactOut])
 def list_contacts(tag: str | None = None) -> list[ContactOut]:
-    with get_conn() as conn:
+    with session_scope() as s:
+        q = select(Contact).order_by(Contact.created_at.desc())
         if tag:
-            rows = conn.execute(
-                "SELECT * FROM contacts WHERE tags LIKE ? ORDER BY created_at DESC",
-                (f"%{tag}%",),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM contacts ORDER BY created_at DESC"
-            ).fetchall()
-    return [_row_to_contact(r) for r in rows]
+            # tags stored as CSV for now
+            q = q.where(Contact.tags.like(f"%{tag}%"))
+        rows = s.execute(q).scalars().all()
+        return [
+            ContactOut(
+                id=c.id,
+                name=c.name,
+                email=c.email,
+                phone=c.phone,
+                tags=_split_tags(c.tags),
+                company=c.company,
+                industry=c.industry,
+                created_at=c.created_at,
+                last_opened_at=c.last_opened_at,
+                last_clicked_at=c.last_clicked_at,
+                total_campaigns_received=c.total_campaigns_received,
+                engagement_score=c.engagement_score,
+            )
+            for c in rows
+        ]
 
 
 @router.post("", response_model=ContactOut)
-def create_contact(payload: ContactCreate) -> ContactOut:
-    with get_conn() as conn:
+def create_contact(request: Request, payload: ContactCreate) -> ContactOut:
+    now = datetime.now(timezone.utc)
+    contact = Contact(
+        name=payload.name,
+        email=payload.email,
+        phone=payload.phone,
+        tags=",".join(payload.tags),
+        company=payload.company,
+        industry=(payload.industry or "general"),
+        created_at=now,
+        last_opened_at=None,
+        last_clicked_at=None,
+        total_campaigns_received=0,
+        engagement_score=0.0,
+        sms_opted_out=False,
+        sms_opted_out_at=None,
+        sms_opt_out_source=None,
+        email_opted_out=False,
+        email_opted_out_at=None,
+        email_opt_out_source=None,
+    )
+
+    with session_scope() as s:
         try:
-            cur = conn.execute(
-                """
-                INSERT INTO contacts (
-                  name, email, phone, tags, company, industry, created_at,
-                  last_opened_at, last_clicked_at, total_campaigns_received, engagement_score
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    payload.name,
-                    payload.email,
-                    payload.phone,
-                    ",".join(payload.tags),
-                    payload.company,
-                    payload.industry or "general",
-                    datetime.utcnow().isoformat(),
-                    None,
-                    None,
-                    0,
-                    0.0,
-                ),
-            )
+            s.add(contact)
+            s.flush()
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
 
-        update_contact_engagement(conn, int(cur.lastrowid))
+        write_audit_log(
+            request,
+            AuditEvent(
+                action="contacts.create",
+                target_type="contact",
+                target_id=str(contact.id),
+            ),
+        )
 
-        row = conn.execute(
-            "SELECT * FROM contacts WHERE id = ?", (cur.lastrowid,)
-        ).fetchone()
-    return _row_to_contact(row)
+        c = s.get(Contact, contact.id)
+        assert c is not None
+        return ContactOut(
+            id=c.id,
+            name=c.name,
+            email=c.email,
+            phone=c.phone,
+            tags=_split_tags(c.tags),
+            company=c.company,
+            industry=c.industry,
+            created_at=c.created_at,
+            last_opened_at=c.last_opened_at,
+            last_clicked_at=c.last_clicked_at,
+            total_campaigns_received=c.total_campaigns_received,
+            engagement_score=c.engagement_score,
+        )
 
 
 @router.get("/{contact_id}", response_model=ContactOut)
 def get_contact(contact_id: int) -> ContactOut:
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT * FROM contacts WHERE id = ?", (contact_id,)
-        ).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Contact not found")
-    return _row_to_contact(row)
+    with session_scope() as s:
+        c = s.get(Contact, contact_id)
+        if c is None:
+            raise HTTPException(status_code=404, detail="Contact not found")
+        return ContactOut(
+            id=c.id,
+            name=c.name,
+            email=c.email,
+            phone=c.phone,
+            tags=_split_tags(c.tags),
+            company=c.company,
+            industry=c.industry,
+            created_at=c.created_at,
+            last_opened_at=c.last_opened_at,
+            last_clicked_at=c.last_clicked_at,
+            total_campaigns_received=c.total_campaigns_received,
+            engagement_score=c.engagement_score,
+        )
 
 
 @router.put("/{contact_id}", response_model=ContactOut)
-def update_contact(contact_id: int, payload: ContactUpdate) -> ContactOut:
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT * FROM contacts WHERE id = ?", (contact_id,)
-        ).fetchone()
-        if not row:
+def update_contact(
+    request: Request, contact_id: int, payload: ContactUpdate
+) -> ContactOut:
+    with session_scope() as s:
+        c = s.get(Contact, contact_id)
+        if c is None:
             raise HTTPException(status_code=404, detail="Contact not found")
 
-        name = payload.name if payload.name is not None else row["name"]
-        email = payload.email if payload.email is not None else row["email"]
-        phone = payload.phone if payload.phone is not None else row["phone"]
-        tags = ",".join(payload.tags) if payload.tags is not None else row["tags"]
-        company = payload.company if payload.company is not None else row["company"]
-        industry = payload.industry if payload.industry is not None else row["industry"]
+        if payload.name is not None:
+            c.name = payload.name
+        if payload.email is not None:
+            c.email = payload.email
+        if payload.phone is not None:
+            c.phone = payload.phone
+        if payload.tags is not None:
+            c.tags = ",".join(payload.tags)
+        if payload.company is not None:
+            c.company = payload.company
+        if payload.industry is not None:
+            c.industry = payload.industry
+
         try:
-            conn.execute(
-                "UPDATE contacts SET name=?, email=?, phone=?, tags=?, company=?, industry=? WHERE id=?",
-                (name, email, phone, tags, company, industry, contact_id),
-            )
+            s.flush()
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
 
-        updated = conn.execute(
-            "SELECT * FROM contacts WHERE id = ?", (contact_id,)
-        ).fetchone()
-    return _row_to_contact(updated)
+        write_audit_log(
+            request,
+            AuditEvent(
+                action="contacts.update",
+                target_type="contact",
+                target_id=str(contact_id),
+            ),
+        )
+
+        return ContactOut(
+            id=c.id,
+            name=c.name,
+            email=c.email,
+            phone=c.phone,
+            tags=_split_tags(c.tags),
+            company=c.company,
+            industry=c.industry,
+            created_at=c.created_at,
+            last_opened_at=c.last_opened_at,
+            last_clicked_at=c.last_clicked_at,
+            total_campaigns_received=c.total_campaigns_received,
+            engagement_score=c.engagement_score,
+        )
 
 
 @router.delete("/{contact_id}")
-def delete_contact(contact_id: int) -> dict:
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT id FROM contacts WHERE id = ?", (contact_id,)
-        ).fetchone()
-        if not row:
+def delete_contact(request: Request, contact_id: int) -> dict:
+    with session_scope() as s:
+        c = s.get(Contact, contact_id)
+        if c is None:
             raise HTTPException(status_code=404, detail="Contact not found")
-        conn.execute("DELETE FROM contacts WHERE id = ?", (contact_id,))
+        s.delete(c)
+        write_audit_log(
+            request,
+            AuditEvent(
+                action="contacts.delete",
+                target_type="contact",
+                target_id=str(contact_id),
+            ),
+        )
     return {"ok": True}

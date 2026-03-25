@@ -40,6 +40,198 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
   }
 
   const TIME_STEP_MINUTES = 15
+
+  function _roundUpToNextStep(date, stepMinutes) {
+    const dt = new Date(date)
+    dt.setSeconds(0)
+    dt.setMilliseconds(0)
+    const m = dt.getMinutes()
+    const rounded = Math.ceil(m / stepMinutes) * stepMinutes
+    dt.setMinutes(rounded)
+    return dt
+  }
+
+  function _localDateToDatePart(dt) {
+    const y = dt.getFullYear()
+    const m = String(dt.getMonth() + 1).padStart(2, '0')
+    const d = String(dt.getDate()).padStart(2, '0')
+    return `${y}-${m}-${d}`
+  }
+
+  function _localDateToTimePart(dt) {
+    const hh = String(dt.getHours()).padStart(2, '0')
+    const mm = String(dt.getMinutes()).padStart(2, '0')
+    return `${hh}:${mm}`
+  }
+
+  function CalendarDateTimePicker({
+    valueDate,
+    valueTime,
+    onChangeDate,
+    onChangeTime,
+    timeOptions,
+    isTimeDisabled,
+  }) {
+    const initial = useMemo(() => {
+      if (valueDate) {
+        const dt = new Date(`${valueDate}T00:00:00`)
+        if (!Number.isNaN(dt.getTime())) return dt
+      }
+      const now = new Date()
+      return new Date(now.getFullYear(), now.getMonth(), 1)
+    }, [valueDate])
+
+    const [monthCursor, setMonthCursor] = useState(initial)
+
+    useEffect(() => {
+      if (!valueDate) return
+      const dt = new Date(`${valueDate}T00:00:00`)
+      if (Number.isNaN(dt.getTime())) return
+      setMonthCursor(new Date(dt.getFullYear(), dt.getMonth(), 1))
+    }, [valueDate])
+
+    const monthLabel = useMemo(() => {
+      return monthCursor.toLocaleString(undefined, { month: 'long', year: 'numeric' })
+    }, [monthCursor])
+
+    const days = useMemo(() => {
+      const year = monthCursor.getFullYear()
+      const month = monthCursor.getMonth()
+      const first = new Date(year, month, 1)
+      const last = new Date(year, month + 1, 0)
+      const startDow = first.getDay() // 0 Sun
+      const total = last.getDate()
+      const cells = []
+
+      // leading blanks
+      for (let i = 0; i < startDow; i += 1) cells.push(null)
+      for (let d = 1; d <= total; d += 1) {
+        cells.push(new Date(year, month, d))
+      }
+      // trailing to complete weeks
+      while (cells.length % 7 !== 0) cells.push(null)
+      return cells
+    }, [monthCursor])
+
+    const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+    function isSelected(dt) {
+      if (!dt || !valueDate) return false
+      return _localDateToDatePart(dt) === valueDate
+    }
+
+    function isPastDay(dt) {
+      if (!dt) return false
+      const today = new Date()
+      const a = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime()
+      const b = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+      return a < b
+    }
+
+    return (
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="rounded-2xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.55)] p-3">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setMonthCursor(
+                  new Date(monthCursor.getFullYear(), monthCursor.getMonth() - 1, 1),
+                )
+              }
+              className="rounded-lg border border-[rgba(233,240,245,0.14)] px-2 py-1 text-xs text-[rgba(233,240,245,0.75)] hover:border-[rgba(0,200,5,0.35)] hover:text-white"
+            >
+              Prev
+            </button>
+            <div className="text-sm font-semibold text-white">{monthLabel}</div>
+            <button
+              type="button"
+              onClick={() =>
+                setMonthCursor(
+                  new Date(monthCursor.getFullYear(), monthCursor.getMonth() + 1, 1),
+                )
+              }
+              className="rounded-lg border border-[rgba(233,240,245,0.14)] px-2 py-1 text-xs text-[rgba(233,240,245,0.75)] hover:border-[rgba(0,200,5,0.35)] hover:text-white"
+            >
+              Next
+            </button>
+          </div>
+
+          <div className="mt-3 grid grid-cols-7 gap-1 text-[11px] text-[rgba(233,240,245,0.55)]">
+            {weekday.map((d) => (
+              <div key={d} className="pb-1 text-center">
+                {d}
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7 gap-1">
+            {days.map((dt, idx) => {
+              const disabled = !dt || isPastDay(dt)
+              const selected = dt && isSelected(dt)
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    if (!dt) return
+                    onChangeDate(_localDateToDatePart(dt))
+                  }}
+                  className={
+                    'h-9 rounded-xl text-sm transition ' +
+                    (disabled
+                      ? 'cursor-not-allowed bg-[rgba(0,0,0,0.12)] text-[rgba(233,240,245,0.25)]'
+                      : selected
+                        ? 'border border-[rgba(0,200,5,0.45)] bg-[rgba(0,200,5,0.16)] text-white'
+                        : 'bg-[rgba(0,0,0,0.18)] text-[rgba(233,240,245,0.8)] hover:bg-[rgba(0,200,5,0.10)]')
+                  }
+                >
+                  {dt ? dt.getDate() : ''}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs font-medium uppercase tracking-[0.22em] text-[rgba(233,240,245,0.5)]">
+            Date + time
+          </div>
+          <div className="mt-2">
+            <input
+              type="text"
+              readOnly
+              value={valueDate && valueTime ? `${valueDate} ${valueTime}` : ''}
+              placeholder="Select a date and time"
+              className="w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white placeholder:text-[rgba(233,240,245,0.35)]"
+            />
+          </div>
+
+          <div className="mt-3">
+            <div className="text-[11px] text-[rgba(233,240,245,0.55)]">Time</div>
+            <select
+              className="mt-1 w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
+              value={valueTime}
+              onChange={(e) => onChangeTime(e.target.value)}
+            >
+              <option value="" disabled>
+                Select time
+              </option>
+              {timeOptions.map((t) => (
+                <option key={t} value={t} disabled={valueDate ? isTimeDisabled(valueDate, t) : false}>
+                  {t}
+                </option>
+              ))}
+            </select>
+            <div className="mt-2 text-[11px] text-[rgba(233,240,245,0.55)]">
+              Stored as UTC on the backend; chosen in your local timezone.
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
   const timeOptions = useMemo(() => {
     const opts = []
     for (let h = 0; h < 24; h += 1) {
@@ -134,8 +326,9 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
     // We'll still create the campaign on save.
     setScheduleMode('once')
     setScheduleTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
-    setScheduleOnceDate('')
-    setScheduleOnceTime('')
+    const next = _roundUpToNextStep(new Date(Date.now() + 2 * 60 * 1000), TIME_STEP_MINUTES)
+    setScheduleOnceDate(_localDateToDatePart(next))
+    setScheduleOnceTime(_localDateToTimePart(next))
     setScheduleCronExpr('0 9 * * 1-5')
     setScheduleModalOpen(true)
   }
@@ -556,35 +749,16 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
           {scheduleMode === 'once' ? (
             <div className="mt-4">
               <div className="text-xs font-medium uppercase tracking-[0.22em] text-[rgba(233,240,245,0.5)]">Send at</div>
-              <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
-                <input
-                  type="date"
-                  className="w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
-                  value={scheduleOnceDate}
-                  onChange={(e) => {
-                    setScheduleOnceDate(e.target.value)
-                  }}
+              <div className="mt-2">
+                <CalendarDateTimePicker
+                  valueDate={scheduleOnceDate}
+                  valueTime={scheduleOnceTime}
+                  onChangeDate={setScheduleOnceDate}
+                  onChangeTime={setScheduleOnceTime}
+                  timeOptions={timeOptions}
+                  isTimeDisabled={(d, t) => _isPastLocal(d, t)}
                 />
-                <select
-                  className="w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
-                  value={scheduleOnceTime}
-                  onChange={(e) => setScheduleOnceTime(e.target.value)}
-                >
-                  <option value="" disabled>
-                    Select time
-                  </option>
-                  {timeOptions.map((t) => (
-                    <option
-                      key={t}
-                      value={t}
-                      disabled={scheduleOnceDate ? _isPastLocal(scheduleOnceDate, t) : false}
-                    >
-                      {t}
-                    </option>
-                  ))}
-                </select>
               </div>
-              <div className="mt-1 text-[11px] text-[rgba(233,240,245,0.55)]">We’ll store this as UTC.</div>
             </div>
           ) : (
             <div className="mt-4">

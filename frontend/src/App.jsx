@@ -1,5 +1,7 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import Sidebar from './components/Sidebar'
+import Login from './components/Login'
+import { authMe, initAuthConfig } from './lib/api'
 
 const CampaignBuilder = lazy(() => import('./components/CampaignBuilder'))
 const ContactList = lazy(() => import('./components/ContactList'))
@@ -10,13 +12,52 @@ const SmsLogs = lazy(() => import('./components/SmsLogs'))
 function App() {
   const [active, setActive] = useState('campaigns')
   const [incomingTemplate, setIncomingTemplate] = useState(null)
+  const [authState, setAuthState] = useState({ status: 'loading', user: null })
 
   const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0'
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        await initAuthConfig()
+        const me = await authMe()
+        if (!cancelled) setAuthState({ status: 'authed', user: me })
+      } catch {
+        if (!cancelled) setAuthState({ status: 'anon', user: null })
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   function handleUseTemplate(template) {
     if (!template) return
     setIncomingTemplate({ template, appliedAt: Date.now() })
     setActive('campaigns')
+  }
+
+  if (authState.status === 'loading') {
+    return (
+      <div className="flex min-h-full items-center justify-center bg-[radial-gradient(circle_at_top_right,_rgba(0,200,5,0.16),_transparent_45%),_linear-gradient(135deg,#f4fbff,#d9ecff)] px-4 py-12">
+        <div className="rounded-3xl border border-[rgba(255,255,255,0.08)] bg-[rgba(5,14,22,0.68)] p-6 text-sm text-[rgba(233,240,245,0.7)]">
+          Loading…
+        </div>
+      </div>
+    )
+  }
+
+  if (authState.status !== 'authed') {
+    return (
+      <Login
+        appVersion={appVersion}
+        onLoggedIn={async () => {
+          const me = await authMe()
+          setAuthState({ status: 'authed', user: me })
+        }}
+      />
+    )
   }
 
   return (

@@ -22,6 +22,9 @@ backend/app.db
 # Logs
 *.log
 mailpit.log
+
+# Local sqlite artifact (Postgres-first runtime)
+backend/app.db
 backend/backend.log
 
 # Node

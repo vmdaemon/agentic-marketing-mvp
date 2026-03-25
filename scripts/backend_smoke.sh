@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -eo pipefail
 
 # Backend smoke test for Agentic Marketing Campaigner
 #
@@ -17,12 +17,25 @@ status() {
   local path=$1; shift
   local data=${1:-}
 
+  local -a cookie_header
+  local -a csrf_header
+  cookie_header=()
+  csrf_header=()
+  if [[ -n "${AUTH_COOKIE:-}" ]]; then
+    cookie_header=( -H "Cookie: ${AUTH_COOKIE}" )
+  fi
+  if [[ -n "${CSRF_TOKEN:-}" ]]; then
+    csrf_header=( -H "X-CSRF-Token: ${CSRF_TOKEN}" )
+  fi
+
   if [[ -n "$data" ]]; then
     curl -sS -o "$TMP_BODY" -w "%{http_code}" -X "$method" "$BASE$path" \
       -H 'Content-Type: application/json' \
+      "${cookie_header[@]}" "${csrf_header[@]}" \
       -d "$data"
   else
-    curl -sS -o "$TMP_BODY" -w "%{http_code}" -X "$method" "$BASE$path"
+    curl -sS -o "$TMP_BODY" -w "%{http_code}" -X "$method" "$BASE$path" \
+      "${cookie_header[@]}" "${csrf_header[@]}"
   fi
 }
 
@@ -63,6 +76,35 @@ echo "BASE=$BASE"
 # Health
 check GET /api/health
 
+# Login (cookie auth)
+EMAIL=${ADMIN_EMAIL:-admin@local}
+PASS=${ADMIN_PASSWORD:-change-me}
+
+COOKIE_JAR=$(mktemp)
+curl -sS -c "$COOKIE_JAR" -o "$TMP_BODY" -w "%{http_code}" \
+  -X POST "$BASE/api/auth/login" \
+  -H 'Content-Type: application/json' \
+  -d "{\"email\":\"$EMAIL\",\"password\":\"$PASS\"}" >/tmp/backend_smoke_code
+code=$(cat /tmp/backend_smoke_code)
+echo "POST /api/auth/login -> $code"
+if [[ "$code" -ge 400 ]]; then
+  showfail
+  exit 1
+fi
+
+AUTH_COOKIE=$(awk '/\tlp_session\t/ {print $6"="$7}' "$COOKIE_JAR" | tail -n 1)
+CSRF_TOKEN=$(awk '/\tlp_csrf\t/ {print $7}' "$COOKIE_JAR" | tail -n 1)
+
+if [[ -z "$AUTH_COOKIE" || -z "$CSRF_TOKEN" ]]; then
+  echo "Failed to extract auth cookies"
+  cat "$COOKIE_JAR" || true
+  exit 1
+fi
+
+# Used by backend CSRF middleware and for authenticated requests
+export AUTH_COOKIE
+export CSRF_TOKEN
+
 # Contacts CRUD
 check GET /api/contacts
 
@@ -100,8 +142,10 @@ check POST "/api/campaigns/$CAMP_ID/audience/clear" '{}'
 # Regenerate + schedule + send
 check POST "/api/campaigns/$CAMP_ID/regenerate" '{}'
 
-# schedule endpoint uses query param
+# schedule endpoint expects datetime parameter
 code=$(curl -sS -o "$TMP_BODY" -w "%{http_code}" -X POST \
+  -H "Cookie: $AUTH_COOKIE" \
+  -H "X-CSRF-Token: $CSRF_TOKEN" \
   "$BASE/api/campaigns/$CAMP_ID/schedule?scheduled_at=2026-03-24T00:00:00Z")
 echo "POST /api/campaigns/$CAMP_ID/schedule -> $code"
 if [[ "$code" -ge 400 ]]; then

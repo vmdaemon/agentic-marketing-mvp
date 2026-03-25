@@ -1,87 +1,113 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from datetime import datetime, timezone
 
-from database import get_conn, utcnow
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+
+from auth import _set_user_id_ctx
+from db import session_scope
+from orm import (
+    Campaign,
+    CampaignAudienceExclude,
+    CampaignAudienceInclude,
+    Contact,
+)
 
 
-router = APIRouter(prefix="/api/campaigns", tags=["audience"])
+router = APIRouter(
+    prefix="/api/campaigns",
+    tags=["audience"],
+    dependencies=[Depends(_set_user_id_ctx)],
+)
 
 
-def _ensure_campaign(conn, campaign_id: int) -> None:
-    row = conn.execute(
-        "SELECT id FROM campaigns WHERE id = ?", (campaign_id,)
-    ).fetchone()
-    if not row:
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _ensure_campaign(s, campaign_id: int) -> Campaign:
+    c = s.get(Campaign, campaign_id)
+    if c is None:
         raise HTTPException(status_code=404, detail="Campaign not found")
+    return c
 
 
-def _ensure_contact(conn, contact_id: int) -> None:
-    row = conn.execute("SELECT id FROM contacts WHERE id = ?", (contact_id,)).fetchone()
-    if not row:
+def _ensure_contact(s, contact_id: int) -> Contact:
+    c = s.get(Contact, contact_id)
+    if c is None:
         raise HTTPException(status_code=404, detail="Contact not found")
+    return c
 
 
-def compute_audience(conn, campaign_id: int) -> tuple[list[dict], dict]:
-    campaign = conn.execute(
-        "SELECT id, segment FROM campaigns WHERE id = ?", (campaign_id,)
-    ).fetchone()
-    if not campaign:
-        raise HTTPException(status_code=404, detail="Campaign not found")
+def compute_audience(s, campaign_id: int) -> tuple[list[dict], dict]:
+    campaign = _ensure_campaign(s, campaign_id)
+    segment = campaign.segment
 
-    segment = campaign["segment"]
-    base = conn.execute(
-        "SELECT id, name, email, phone, sms_opted_out FROM contacts WHERE tags LIKE ? ORDER BY name",
-        (f"%{segment}%",),
-    ).fetchall()
-    base_ids = {int(r["id"]) for r in base}
+    base = (
+        s.execute(
+            select(Contact)
+            .where(Contact.tags.like(f"%{segment}%"))
+            .order_by(Contact.name)
+        )
+        .scalars()
+        .all()
+    )
+    base_ids = {int(r.id) for r in base}
 
-    includes = conn.execute(
-        """
-        SELECT c.id, c.name, c.email, c.phone, c.sms_opted_out
-        FROM campaign_audience_includes i
-        JOIN contacts c ON c.id = i.contact_id
-        WHERE i.campaign_id = ?
-        ORDER BY c.name
-        """,
-        (campaign_id,),
-    ).fetchall()
-    include_ids = {int(r["id"]) for r in includes}
+    includes = (
+        s.execute(
+            select(Contact)
+            .join(
+                CampaignAudienceInclude,
+                CampaignAudienceInclude.contact_id == Contact.id,
+            )
+            .where(CampaignAudienceInclude.campaign_id == campaign_id)
+            .order_by(Contact.name)
+        )
+        .scalars()
+        .all()
+    )
+    include_ids = {int(r.id) for r in includes}
 
-    excludes = conn.execute(
-        """
-        SELECT c.id, c.name, c.email, c.phone, c.sms_opted_out
-        FROM campaign_audience_excludes e
-        JOIN contacts c ON c.id = e.contact_id
-        WHERE e.campaign_id = ?
-        ORDER BY c.name
-        """,
-        (campaign_id,),
-    ).fetchall()
-    exclude_ids = {int(r["id"]) for r in excludes}
+    excludes = (
+        s.execute(
+            select(Contact)
+            .join(
+                CampaignAudienceExclude,
+                CampaignAudienceExclude.contact_id == Contact.id,
+            )
+            .where(CampaignAudienceExclude.campaign_id == campaign_id)
+            .order_by(Contact.name)
+        )
+        .scalars()
+        .all()
+    )
+    exclude_ids = {int(r.id) for r in excludes}
 
     final_ids = (base_ids | include_ids) - exclude_ids
 
-    # fetch final contacts
     if final_ids:
-        placeholders = ",".join(["?"] * len(final_ids))
-        final = conn.execute(
-            f"SELECT id, name, email, phone, sms_opted_out FROM contacts WHERE id IN ({placeholders}) ORDER BY name",
-            tuple(final_ids),
-        ).fetchall()
+        final = (
+            s.execute(
+                select(Contact).where(Contact.id.in_(final_ids)).order_by(Contact.name)
+            )
+            .scalars()
+            .all()
+        )
     else:
         final = []
 
-    def row_to_dict(r):
-        return {
-            "id": r["id"],
-            "name": r["name"],
-            "email": r["email"],
-            "phone": r["phone"],
-            "sms_opted_out": int(r["sms_opted_out"] or 0),
+    payload = [
+        {
+            "id": c.id,
+            "name": c.name,
+            "email": c.email,
+            "phone": c.phone,
+            "sms_opted_out": 1 if c.sms_opted_out else 0,
         }
-
-    payload = [row_to_dict(r) for r in final]
+        for c in final
+    ]
     summary = {
         "segment": segment,
         "segment_count": len(base_ids),
@@ -94,8 +120,8 @@ def compute_audience(conn, campaign_id: int) -> tuple[list[dict], dict]:
 
 @router.get("/{campaign_id}/audience")
 def get_campaign_audience(campaign_id: int) -> dict:
-    with get_conn() as conn:
-        audience, summary = compute_audience(conn, campaign_id)
+    with session_scope() as s:
+        audience, summary = compute_audience(s, campaign_id)
     return {"summary": summary, "audience": audience}
 
 
@@ -104,18 +130,31 @@ def include_contact(campaign_id: int, payload: dict) -> dict:
     contact_id = int(payload.get("contact_id") or 0)
     if not contact_id:
         raise HTTPException(status_code=400, detail="contact_id required")
-    with get_conn() as conn:
-        _ensure_campaign(conn, campaign_id)
-        _ensure_contact(conn, contact_id)
-        conn.execute(
-            "INSERT OR IGNORE INTO campaign_audience_includes (campaign_id, contact_id, created_at) VALUES (?, ?, ?)",
-            (campaign_id, contact_id, utcnow()),
+    with session_scope() as s:
+        _ensure_campaign(s, campaign_id)
+        _ensure_contact(s, contact_id)
+        # Upsert-ish behavior
+        exists = s.get(
+            CampaignAudienceInclude,
+            {"campaign_id": campaign_id, "contact_id": contact_id},
         )
-        conn.execute(
-            "DELETE FROM campaign_audience_excludes WHERE campaign_id = ? AND contact_id = ?",
-            (campaign_id, contact_id),
+        if exists is None:
+            s.add(
+                CampaignAudienceInclude(
+                    campaign_id=campaign_id,
+                    contact_id=contact_id,
+                    created_at=_utcnow(),
+                )
+            )
+        # remove from excludes
+        ex = s.get(
+            CampaignAudienceExclude,
+            {"campaign_id": campaign_id, "contact_id": contact_id},
         )
-        audience, summary = compute_audience(conn, campaign_id)
+        if ex is not None:
+            s.delete(ex)
+
+        audience, summary = compute_audience(s, campaign_id)
     return {"summary": summary, "audience": audience}
 
 
@@ -124,32 +163,44 @@ def exclude_contact(campaign_id: int, payload: dict) -> dict:
     contact_id = int(payload.get("contact_id") or 0)
     if not contact_id:
         raise HTTPException(status_code=400, detail="contact_id required")
-    with get_conn() as conn:
-        _ensure_campaign(conn, campaign_id)
-        _ensure_contact(conn, contact_id)
-        conn.execute(
-            "INSERT OR IGNORE INTO campaign_audience_excludes (campaign_id, contact_id, created_at) VALUES (?, ?, ?)",
-            (campaign_id, contact_id, utcnow()),
+    with session_scope() as s:
+        _ensure_campaign(s, campaign_id)
+        _ensure_contact(s, contact_id)
+        exists = s.get(
+            CampaignAudienceExclude,
+            {"campaign_id": campaign_id, "contact_id": contact_id},
         )
-        conn.execute(
-            "DELETE FROM campaign_audience_includes WHERE campaign_id = ? AND contact_id = ?",
-            (campaign_id, contact_id),
+        if exists is None:
+            s.add(
+                CampaignAudienceExclude(
+                    campaign_id=campaign_id,
+                    contact_id=contact_id,
+                    created_at=_utcnow(),
+                )
+            )
+        inc = s.get(
+            CampaignAudienceInclude,
+            {"campaign_id": campaign_id, "contact_id": contact_id},
         )
-        audience, summary = compute_audience(conn, campaign_id)
+        if inc is not None:
+            s.delete(inc)
+        audience, summary = compute_audience(s, campaign_id)
     return {"summary": summary, "audience": audience}
 
 
 @router.post("/{campaign_id}/audience/clear")
 def clear_overrides(campaign_id: int) -> dict:
-    with get_conn() as conn:
-        _ensure_campaign(conn, campaign_id)
-        conn.execute(
-            "DELETE FROM campaign_audience_includes WHERE campaign_id = ?",
-            (campaign_id,),
+    with session_scope() as s:
+        _ensure_campaign(s, campaign_id)
+        s.execute(
+            CampaignAudienceInclude.__table__.delete().where(
+                CampaignAudienceInclude.campaign_id == campaign_id
+            )
         )
-        conn.execute(
-            "DELETE FROM campaign_audience_excludes WHERE campaign_id = ?",
-            (campaign_id,),
+        s.execute(
+            CampaignAudienceExclude.__table__.delete().where(
+                CampaignAudienceExclude.campaign_id == campaign_id
+            )
         )
-        audience, summary = compute_audience(conn, campaign_id)
+        audience, summary = compute_audience(s, campaign_id)
     return {"summary": summary, "audience": audience}

@@ -14,6 +14,58 @@ MAILPIT_UI_PORT=${MAILPIT_UI_PORT:-8025}
 
 echo "==> Agentic Marketing Campaigner setup"
 
+require_env() {
+  local key="$1"
+  if [[ -z "${!key:-}" ]]; then
+    echo "ERROR: $key is required"
+    return 1
+  fi
+}
+
+default_env() {
+  local key="$1"; shift
+  local val="$1"; shift
+  if [[ -z "${!key:-}" ]]; then
+    export "$key=$val"
+  fi
+}
+
+maybe_load_dotenv() {
+  # Minimal .env loader (key=value lines, ignores comments)
+  local env_file="$ROOT_DIR/.env"
+  if [[ -f "$env_file" ]]; then
+    echo "==> Loading $env_file"
+    set -a
+    # shellcheck disable=SC1090
+    source "$env_file"
+    set +a
+  fi
+}
+
+maybe_load_dotenv
+
+# Defaults for local dev
+default_env FRONTEND_ORIGIN "http://localhost:3000"
+
+if [[ -z "${SESSION_SECRET:-}" ]]; then
+  if command -v python3 >/dev/null 2>&1; then
+    export SESSION_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+  else
+    export SESSION_SECRET="dev-session-secret-change-me"
+  fi
+  echo "==> Generated SESSION_SECRET for this run"
+fi
+
+default_env ADMIN_EMAIL "admin@local"
+default_env ADMIN_PASSWORD "change-me"
+
+echo "==> Validating required environment"
+require_env DATABASE_URL
+require_env ADMIN_EMAIL
+require_env ADMIN_PASSWORD
+require_env SESSION_SECRET
+require_env FRONTEND_ORIGIN
+
 pip_install() {
   local args=("$@")
   local pip_args=()
@@ -94,7 +146,12 @@ if [[ $PIP_RC -ne 0 ]]; then
 fi
 
 echo "==> Backend: initializing + seeding database"
-(cd "$BACKEND_DIR" && "$VENV_DIR/bin/python" -c "from database import init_db; init_db()")
+
+echo "==> Backend: running migrations (Postgres-first)"
+(cd "$BACKEND_DIR" && source "$VENV_DIR/bin/activate" && alembic upgrade head)
+
+echo "==> Backend: optional Postgres seed (set DEMO_SEED=1)"
+(cd "$BACKEND_DIR" && source "$VENV_DIR/bin/activate" && python -c "from seed_postgres import should_seed_from_env, seed_if_empty; print('seeded' if (seed_if_empty() if should_seed_from_env() else False) else 'skipped')")
 
 if [[ -n "$MAILPIT_BIN" ]]; then
   echo "==> Mailpit: starting SMTP UI on http://127.0.0.1:$MAILPIT_UI_PORT"
@@ -117,7 +174,7 @@ echo "==> Frontend: installing dependencies"
 echo "==> Starting backend (:8000) and frontend (:3000)"
 echo "Press Ctrl+C to stop both."
 
-BACKEND_CMD="cd '$BACKEND_DIR' && source '.venv/bin/activate' && uvicorn main:app --reload --host 0.0.0.0 --port 8000"
+BACKEND_CMD="cd '$BACKEND_DIR' && source '.venv/bin/activate' && export DATABASE_URL=\"$DATABASE_URL\" ADMIN_EMAIL=\"$ADMIN_EMAIL\" ADMIN_PASSWORD=\"$ADMIN_PASSWORD\" SESSION_SECRET=\"$SESSION_SECRET\" FRONTEND_ORIGIN=\"$FRONTEND_ORIGIN\" && uvicorn main:app --reload --host 0.0.0.0 --port 8000"
 FRONTEND_CMD="cd '$FRONTEND_DIR' && export PATH=\"$HOME/.nvm/versions/node/v22.12.0/bin:$PATH\" && node -v && npm run dev -- --host 0.0.0.0 --port 3000"
 
 if command -v concurrently >/dev/null 2>&1; then

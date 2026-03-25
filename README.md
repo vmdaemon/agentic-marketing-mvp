@@ -20,8 +20,19 @@ cd /Users/vamadha/agentic-marketing-mvp
 # 1) Start Postgres and create a DB (example for local brew install)
 createdb agentic_marketing || true
 
-# 2) Point the backend to Postgres
-export DATABASE_URL="postgresql+psycopg://localhost:5432/agentic_marketing"
+ # 2) Point the backend to Postgres
+ export DATABASE_URL="postgresql+psycopg://localhost:5432/agentic_marketing"
+
+ # 2b) Set auth bootstrap credentials (required)
+ export ADMIN_EMAIL="admin@local"
+ export ADMIN_PASSWORD="change-me"
+ export SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+
+ # 2c) Allow the frontend origin for CORS (required for cookie auth)
+ export FRONTEND_ORIGIN="http://localhost:3000"
+
+ # Optional: seed demo content into Postgres (runs only if DB is empty)
+ export DEMO_SEED=1
 
 # 3) Run migrations
 cd backend
@@ -36,7 +47,12 @@ uvicorn main:app --reload --port 8000
 cd ../frontend && npm run dev
 ```
 
-`setup.sh` is intended for local convenience, but database setup is now Postgres-first.
+`setup.sh` is intended for local convenience, and database setup is Postgres-first.
+
+Notes:
+- `setup.sh` will load a local `.env` file if present.
+- `setup.sh` requires `DATABASE_URL` and will run `alembic upgrade head` automatically.
+- Admin auth is required; `setup.sh` will default `ADMIN_EMAIL=admin@local` and `ADMIN_PASSWORD=change-me` if not provided.
 
 Manual URLs to bookmark:
 - Frontend UI — http://localhost:3000
@@ -48,6 +64,45 @@ Manual URLs to bookmark:
 ## Production-grade seed dataset
 
 Seed data should not be destructive by default. For Postgres, use migrations + explicit seeding/migration scripts.
+
+## Backups (Postgres)
+
+From repo root:
+
+```bash
+./scripts/backup_postgres.sh
+```
+
+Backups are written to `./backups` by default. Restore:
+
+```bash
+./scripts/restore_postgres.sh ./backups/<file>.dump
+```
+
+Both scripts read `DATABASE_URL` (and will load `./.env` if present).
+
+## Reset database (DANGEROUS)
+
+This drops all data and recreates the schema using Alembic.
+
+```bash
+./scripts/reset_db.sh
+```
+
+Optional demo seed after reset:
+
+```bash
+DEMO_SEED=1 ./scripts/reset_db.sh
+```
+
+## Audit log
+
+Security-relevant actions are recorded in Postgres table `audit_log`.
+To inspect locally:
+
+```sql
+SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 50;
+```
 
 - Migrations: `alembic upgrade head`
 - One-time SQLite -> Postgres migration: `python backend/migrate_sqlite_to_postgres.py`
