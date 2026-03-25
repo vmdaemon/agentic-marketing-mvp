@@ -20,10 +20,21 @@ from orm import (
 )
 from segmentation_pg import get_segment_breakdown
 from sms_service import SMSService
+from sms_service import normalize_phone
 from unsubscribe import make_unsubscribe_token
 from audit import AuditEvent, write_audit_log
 from fastapi import Request
 from html_sanitize import sanitize_email_html
+
+from pydantic import BaseModel
+
+
+class SendTestEmailRequest(BaseModel):
+    email: str
+
+
+class SendTestSmsRequest(BaseModel):
+    phone: str
 
 
 router = APIRouter(
@@ -317,6 +328,74 @@ def send_campaign(
         )
 
     return {"ok": True, "sent_count": sent_count}
+
+
+@router.post("/{campaign_id}/send-test-email")
+def send_test_email(
+    request: Request, campaign_id: int, payload: SendTestEmailRequest
+) -> dict:
+    to_email = (payload.email or "").strip()
+    if not to_email or "@" not in to_email:
+        raise HTTPException(status_code=422, detail="Valid test email is required")
+
+    with session_scope() as s:
+        c = s.get(Campaign, campaign_id)
+        if c is None:
+            raise HTTPException(status_code=404, detail="Campaign not found")
+        if not (c.email_subject or "").strip() or not (c.email_body or "").strip():
+            raise HTTPException(
+                status_code=422, detail="Campaign email subject/body is empty"
+            )
+
+        write_audit_log(
+            request,
+            AuditEvent(
+                action="campaigns.send_test_email",
+                target_type="campaign",
+                target_id=str(campaign_id),
+                metadata={"to": to_email},
+            ),
+        )
+
+        subject = c.email_subject
+        html = sanitize_email_html(c.email_body)
+
+    send_campaign_email(
+        subject=subject, html_body=html, to_address=to_email, unsubscribe_token=""
+    )
+    return {"ok": True}
+
+
+@router.post("/{campaign_id}/send-test-sms")
+def send_test_sms(
+    request: Request, campaign_id: int, payload: SendTestSmsRequest
+) -> dict:
+    phone = normalize_phone((payload.phone or "").strip())
+    if not phone:
+        raise HTTPException(status_code=422, detail="Valid test phone is required")
+
+    with session_scope() as s:
+        c = s.get(Campaign, campaign_id)
+        if c is None:
+            raise HTTPException(status_code=404, detail="Campaign not found")
+        if not (c.sms_body or "").strip():
+            raise HTTPException(status_code=422, detail="Campaign SMS body is empty")
+
+        write_audit_log(
+            request,
+            AuditEvent(
+                action="campaigns.send_test_sms",
+                target_type="campaign",
+                target_id=str(campaign_id),
+                metadata={"to": phone},
+            ),
+        )
+
+        body = c.sms_body
+
+    sms = SMSService.from_settings()
+    sms.send(to_phone=phone, body=body, mode="mock")
+    return {"ok": True}
 
 
 @router.get("/{campaign_id}/analytics", response_model=list[AnalyticsOut])

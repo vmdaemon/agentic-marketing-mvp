@@ -31,6 +31,12 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
   const [scheduleCronExpr, setScheduleCronExpr] = useState('0 9 * * 1-5')
   const [scheduleSaving, setScheduleSaving] = useState(false)
 
+  const [testModalOpen, setTestModalOpen] = useState(false)
+  const [testEmail, setTestEmail] = useState('')
+  const [testPhone, setTestPhone] = useState('')
+  const [testSending, setTestSending] = useState(false)
+  const [testResult, setTestResult] = useState(null)
+
   function _toUtcIsoFromLocalDateTimeParts(datePart, timePart) {
     if (!datePart || !timePart) return null
     const localValue = `${datePart}T${timePart}`
@@ -795,6 +801,132 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
     )
   }
 
+  const TestSendModal = () => {
+    if (!testModalOpen) return null
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.65)] px-4"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) {
+            setTestModalOpen(false)
+            setTestResult(null)
+          }
+        }}
+        onKeyDown={(e) => {
+          // Prevent any parent-level key handlers from stealing focus
+          e.stopPropagation()
+        }}
+      >
+        <div
+          className="w-full max-w-xl rounded-3xl border border-[rgba(255,255,255,0.08)] bg-[rgba(12,24,38,0.92)] p-6 shadow-[0_30px_90px_rgba(0,0,0,0.55)]"
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <div className="text-xs uppercase tracking-[0.28em] text-[rgba(233,240,245,0.55)]">Test send</div>
+              <div className="mt-2 text-lg font-semibold text-white">Send test Email/SMS</div>
+              <div className="mt-2 rounded-2xl border border-[rgba(255,215,0,0.25)] bg-[rgba(255,215,0,0.10)] px-4 py-3 text-xs text-[rgba(233,240,245,0.8)]">
+                <span className="font-semibold text-white">TEST ONLY:</span> sends to a single recipient. Does not change campaign status or sent_at.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setTestModalOpen(false)
+                setTestResult(null)
+              }}
+              className="rounded-full border border-[rgba(233,240,245,0.18)] px-3 py-1 text-xs font-semibold text-[rgba(233,240,245,0.75)] transition hover:border-[rgba(0,200,5,0.35)] hover:text-white"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="mt-5 grid grid-cols-1 gap-4">
+            <div>
+              <div className="text-xs font-medium uppercase tracking-[0.22em] text-[rgba(233,240,245,0.5)]">Test email recipient</div>
+              <input
+                type="text"
+                value={testEmail}
+                onChange={(e) => setTestEmail(e.target.value)}
+                placeholder="you@example.com"
+                autoComplete="email"
+                spellCheck={false}
+                inputMode="email"
+                onKeyDown={(e) => e.stopPropagation()}
+                className="mt-2 w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white placeholder:text-[rgba(233,240,245,0.35)] focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
+              />
+            </div>
+            <div>
+              <div className="text-xs font-medium uppercase tracking-[0.22em] text-[rgba(233,240,245,0.5)]">Test SMS recipient</div>
+              <input
+                value={testPhone}
+                onChange={(e) => setTestPhone(e.target.value)}
+                placeholder="+14155550123"
+                onKeyDown={(e) => e.stopPropagation()}
+                className="mt-2 w-full rounded-xl border border-[rgba(255,255,255,0.08)] bg-[rgba(16,30,48,0.7)] px-4 py-2 text-sm text-white placeholder:text-[rgba(233,240,245,0.35)] focus:border-[rgba(0,200,5,0.35)] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {testResult ? (
+            <div className="mt-4 rounded-2xl border border-[rgba(255,255,255,0.10)] bg-[rgba(12,24,38,0.6)] px-4 py-3 text-xs text-[rgba(233,240,245,0.75)] whitespace-pre-wrap">
+              {testResult}
+            </div>
+          ) : null}
+
+          <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
+            <button
+              type="button"
+              disabled={testSending}
+              onClick={async () => {
+                if (!campaign?.id) return
+                setTestSending(true)
+                setTestResult(null)
+                try {
+                  const res = await apiPost(`/api/campaigns/${campaign.id}/send-test-email`, {
+                    email: testEmail,
+                  })
+                  setTestResult(`Email test sent.\n${JSON.stringify(res)}`)
+                } catch (e) {
+                  setTestResult(`Email test failed: ${String(e?.message || e)}`)
+                } finally {
+                  setTestSending(false)
+                }
+              }}
+              className="rounded-full border border-[rgba(101,240,255,0.35)] bg-[rgba(101,240,255,0.12)] px-4 py-2 text-sm text-white transition hover:bg-[rgba(101,240,255,0.16)] disabled:opacity-40"
+            >
+              {testSending ? 'Sending…' : 'Send test email'}
+            </button>
+            <button
+              type="button"
+              disabled={testSending}
+              onClick={async () => {
+                if (!campaign?.id) return
+                setTestSending(true)
+                setTestResult(null)
+                try {
+                  const res = await apiPost(`/api/campaigns/${campaign.id}/send-test-sms`, {
+                    phone: testPhone,
+                  })
+                  setTestResult(`SMS test sent.\n${JSON.stringify(res)}`)
+                } catch (e) {
+                  setTestResult(`SMS test failed: ${String(e?.message || e)}`)
+                } finally {
+                  setTestSending(false)
+                }
+              }}
+              className="rounded-full border border-[rgba(0,200,5,0.35)] bg-[rgba(0,200,5,0.12)] px-4 py-2 text-sm text-white transition hover:bg-[rgba(0,200,5,0.16)] disabled:opacity-40"
+            >
+              {testSending ? 'Sending…' : 'Send test SMS'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   async function audienceInclude(contactId) {
     if (!campaign?.id) return
     const updated = await apiPost(`/api/campaigns/${campaign.id}/audience/include`, { contact_id: contactId })
@@ -829,6 +961,7 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <ScheduleModal />
+      <TestSendModal />
       <div className="space-y-6">
         <div className="glass-panel rounded-3xl p-6">
           <div className="flex items-start justify-between">
@@ -927,6 +1060,16 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
               className="rounded-full border border-[rgba(233,240,245,0.18)] px-4 py-2 text-sm text-[rgba(233,240,245,0.75)] transition hover:border-[rgba(0,200,5,0.35)] hover:text-white disabled:opacity-40"
             >
               Send Now (Mock)
+            </button>
+            <button
+              disabled={!campaign || loading}
+              onClick={() => {
+                setTestResult(null)
+                setTestModalOpen(true)
+              }}
+              className="rounded-full border border-[rgba(255,255,255,0.18)] px-4 py-2 text-sm text-[rgba(233,240,245,0.75)] transition hover:border-[rgba(255,215,0,0.45)] hover:text-white disabled:opacity-40"
+            >
+              Send test…
             </button>
             {preview ? (
               <button
