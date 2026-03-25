@@ -48,6 +48,7 @@ def _row_to_campaign(c: Campaign) -> CampaignOut:
         email_body=c.email_body,
         sms_body=c.sms_body,
         scheduled_at=c.scheduled_at,
+        sent_at=c.sent_at,
         schedule_mode=c.schedule_mode,
         timezone=c.timezone,
         cron_expr=c.cron_expr,
@@ -249,6 +250,7 @@ def send_campaign(
         )
         sent_count = len(recipients)
         c.status = "Sent"
+        c.sent_at = now
         write_audit_log(
             request,
             AuditEvent(

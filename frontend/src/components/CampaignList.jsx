@@ -51,6 +51,15 @@ export default function CampaignList({ onSelect }) {
               <Badge status={c.status} />
             </div>
             <div className="mt-1 text-xs text-[rgba(233,240,245,0.65)]">Segment: {c.segment}</div>
+            {c.sent_at ? (
+              <div className="mt-1 text-xs text-[rgba(233,240,245,0.75)]">
+                Sent at: {new Date(c.sent_at).toLocaleString()}
+              </div>
+            ) : c.scheduled_at ? (
+              <div className="mt-1 text-xs text-[rgba(233,240,245,0.75)]">
+                Scheduled for: {new Date(c.scheduled_at).toLocaleString()}
+              </div>
+            ) : null}
             <div className="mt-2 line-clamp-2 text-xs text-[rgba(233,240,245,0.8)]">Goal: {c.goal}</div>
           </button>
         ))}

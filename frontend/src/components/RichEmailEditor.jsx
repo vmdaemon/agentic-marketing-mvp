@@ -49,8 +49,10 @@ export default function RichEmailEditor({ valueHtml, onChangeHtml }) {
     editorProps: {
       attributes: {
         class:
-          'prose max-w-none focus:outline-none ' +
-          'min-h-[220px] px-3 py-2',
+          'prose prose-invert max-w-none focus:outline-none ' +
+          'min-h-[220px] px-3 py-2 text-[rgba(233,240,245,0.88)] ' +
+          '[&_*]:text-[rgba(233,240,245,0.88)] [&_a]:text-[var(--lp-accent)] [&_a]:underline ' +
+          '[&_.ProseMirror]:text-[rgba(233,240,245,0.88)]',
       },
     },
     onUpdate({ editor: ed }) {

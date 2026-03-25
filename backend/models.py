@@ -102,6 +102,7 @@ class CampaignOut(BaseModel):
     email_body: str
     sms_body: str
     scheduled_at: datetime | None
+    sent_at: datetime | None = None
     schedule_mode: str | None = None
     timezone: str | None = None
     cron_expr: str | None = None

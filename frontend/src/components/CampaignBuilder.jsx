@@ -1040,14 +1040,21 @@ export default function CampaignBuilder({ incomingTemplate, onTemplateConsumed =
                         </span>
                       )
                     }
-                    const when = preview?.scheduled_at
+                    const scheduledWhen = preview?.scheduled_at
                       ? new Date(preview.scheduled_at).toLocaleString()
-                      : preview?.scheduled_at === null
-                        ? '—'
-                        : '—'
+                      : '—'
+                    const sentWhen = preview?.sent_at ? new Date(preview.sent_at).toLocaleString() : null
                     return (
                       <span>
-                        Scheduled: <span className="font-semibold text-white">{when}</span>
+                        {sentWhen ? (
+                          <>
+                            Sent at: <span className="font-semibold text-white">{sentWhen}</span>
+                          </>
+                        ) : (
+                          <>
+                            Scheduled for: <span className="font-semibold text-white">{scheduledWhen}</span>
+                          </>
+                        )}
                         <span className="mx-2 text-[rgba(233,240,245,0.35)]">•</span>
                         Timezone: <span className="font-semibold text-white">{tz}</span>
                       </span>
