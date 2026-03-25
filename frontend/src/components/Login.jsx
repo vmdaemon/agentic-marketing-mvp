@@ -33,10 +33,10 @@ export default function Login({ appVersion, onLoggedIn }) {
         <div className="mb-5 flex items-center justify-between">
           <div>
             <div className="text-[0.7rem] font-semibold uppercase tracking-[0.35em] text-[rgba(2,10,18,0.5)]">
-              Agentic
+              Nudge
             </div>
             <div className="mt-1 text-2xl font-semibold text-[rgba(2,10,18,0.9)]">
-              Marketing Command
+              Agentic Marketing Campaigner
             </div>
             <div className="mt-1 text-xs text-[rgba(2,10,18,0.55)]">Sign in to continue</div>
           </div>
